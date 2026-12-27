@@ -29,22 +29,69 @@ The system implements the P-System Membrane Architecture:
 | **Somatic** | Extension & UI interaction | Command Palette, bridge extension, LLM calls |
 | **Autonomic** | Health monitoring & validation | `CognitiveMembraneService`, ECAN rent, error tracking |
 
-### Services (12 total)
+### Services (40 registered singletons)
 
-| Service | Interface | Implementation |
+All services are registered eagerly in `browser/zonecog.contribution.ts`. Issue #111
+Phases A–F surface area is included (see `docs/ZONECOG_FEATURES_STATUS.md`).
+
+| Layer | Interface | Implementation |
 |---|---|---|
-| Zone-Cog Core | `IZoneCogService` | `ZoneCogService` |
-| Hypergraph Store | `IHypergraphStore` | `HypergraphStore` |
-| Cognitive Membrane | `ICognitiveMembraneService` | `CognitiveMembraneService` |
-| LLM Provider | `ILLMProviderService` | `LLMProviderService` |
-| Embodied Cognition | `IEmbodiedCognitionService` | `EmbodiedCognitionService` |
-| Cognitive Workspace | `ICognitiveWorkspaceService` | `CognitiveWorkspaceService` |
-| ECAN Attention | `IECANAttentionService` | `ECANAttentionService` |
-| Cognitive Loop | `ICognitiveLoopService` | `CognitiveLoopService` |
+| Core cognitive | `IZoneCogService` | `ZoneCogService` |
+| Knowledge graph | `IHypergraphStore` | `HypergraphStore` |
+| Membrane (P-System) | `ICognitiveMembraneService` | `CognitiveMembraneService` |
+| LLM routing | `ILLMProviderService` | `LLMProviderService` |
+| Embodied cognition | `IEmbodiedCognitionService` | `EmbodiedCognitionService` |
+| Workspace memory | `ICognitiveWorkspaceService` | `CognitiveWorkspaceService` |
+| ECAN attention | `IECANAttentionService` | `ECANAttentionService` |
+| Cognitive loop | `ICognitiveLoopService` | `CognitiveLoopService` |
+| DTESN reservoir | `IDTESNService` | `DTESNService` |
+| Sensorimotor binding | `ISensorimotorBindingService` | `SensorimotorBindingService` |
+| AAR orchestration | `IAAROrchestrationService` | `AAROrchestrationService` |
+| Hypergraph persistence | `IHypergraphPersistenceService` | `HypergraphPersistenceService` |
+| Schema perception | `ISchemaPerceptionService` | `SchemaPerceptionService` |
+| Aphrodite engine (A) | `IAphroditeService` | `AphroditeService` |
+| SQL analyzer agent | `ISQLAnalyzerAgent` | `SQLAnalyzerAgent` |
+| Schema reasoner agent | `ISchemaReasonerAgent` | `SchemaReasonerAgent` |
+| Performance advisor | `IPerformanceAdvisorAgent` | `PerformanceAdvisorAgent` |
+| Data pattern agent | `IDataPatternAgent` | `DataPatternAgent` |
+| Natural language agent | `INaturalLanguageAgent` | `NaturalLanguageAgent` |
+| Workflow automation | `ICognitiveWorkflowAutomationService` | `CognitiveWorkflowAutomationService` |
 | AGI Studio | `IAgiStudioService` | `AgiStudioService` |
-| Interaction Learning | `IUserInteractionLearningService` | `UserInteractionLearningService` |
-| Cognitive Analytics | `ICognitiveAnalyticsService` | `CognitiveAnalyticsService` |
-| AtomSpace Transport | `IAtomSpaceTransportService` | `AtomSpaceTransportService` |
+| Interaction learning | `IUserInteractionLearningService` | `UserInteractionLearningService` |
+| Provenance | `ICognitiveProvenanceService` | `CognitiveProvenanceService` |
+| Schema evolution | `ISchemaEvolutionService` | `SchemaEvolutionService` |
+| PLN reasoning | `IPLNReasoningService` | `PLNReasoningService` |
+| Cognitive analytics | `ICognitiveAnalyticsService` | `CognitiveAnalyticsService` |
+| Cognitive insights | `ICognitiveInsightsService` | `CognitiveInsightsService` |
+| Cognitive traces | `ICognitiveTraceService` | `CognitiveTraceService` |
+| Shared cognition | `ISharedCognitionService` | `SharedCognitionService` |
+| Federated query (C) | `IFederatedQueryService` | `FederatedQueryService` |
+| Semantic search (A) | `IHypergraphSemanticSearchService` | `HypergraphSemanticSearchService` |
+| Collaborative reasoning (D) | `ICollaborativeReasoningService` | `CollaborativeReasoningService` |
+| AtomSpace transport (B) | `IAtomSpaceTransportService` | `AtomSpaceTransportService` |
+| Autognosis | `IAutognosisService` | `AutognosisService` |
+| AtomSpace backend (B) | `IAtomSpaceBackendService` | `AtomSpaceBackendService` |
+| Hyperon MeTTa (B) | `IHyperonService` | `HyperonService` |
+| FlareCog mesh (C) | `IFlareCogService` | `FlareCogService` |
+| Collaboration backend (D) | `ICollaborationBackendService` | `CollaborationBackendService` |
+| RocksDB persistence (E) | `IRocksDbPersistenceService` | `RocksDbPersistenceService` |
+| Hypergraph visualization (6) | `IHypergraphVisualizationService` | `HypergraphVisualizationService` |
+
+### Hypergraph Visualization & Animation Suite (Phase 6)
+
+The `IHypergraphVisualizationService` is the shared rendering substrate for
+every Zone-Cog view: one force-directed simulation over the hypergraph store
+(layout persistence, top-salience node budgets), a node-type color registry,
+a cross-view selection bus (`focusNode`), and pulse/decay/flow/trail
+animation channels driven by a single requestAnimationFrame clock with
+per-renderer viewport culling and a low-power mode.
+
+Nine animated panel views build on it (Hypergraph Explorer, Attention
+Heatmap, Thinking Timeline, Membrane Triads, Episode Timeline, DTESN
+Reservoir, AAR Graph, Provenance Chains, PLN Inference), and host-feature
+integrations perceive connection/editor/Object-Explorer activity into the
+hypergraph with live animations. Full catalogue:
+[`docs/ZONECOG_VISUALIZATIONS.md`](../../../../../../docs/ZONECOG_VISUALIZATIONS.md).
 
 ### Cognitive Analytics & Telemetry (Phase 6.3)
 
@@ -214,6 +261,113 @@ autognosisService.onDidCompleteSelfAssessment(a => {
 |---|---|
 | `zonecog.autognosis.selfAssess` | Perform a self-assessment now and show the verdict and narrative |
 | `zonecog.autognosis.showHistory` | Show recent self-assessments and the confidence trend |
+
+### RocksDB Persistence Backend (Phase E.1)
+
+`IRocksDbPersistenceService` / `RocksDbPersistenceService` provides a high-performance
+storage backend for the hypergraph store using RocksDB semantics. While this
+implementation emulates RocksDB behavior in-memory (suitable for browser
+environments), it follows the full RocksDB API pattern and can be backed by
+actual RocksDB WASM bindings in production.
+
+**Features:**
+- **Column Families**: Separate storage for `nodes`, `links`, `indices`, and `metadata`
+- **Range Queries**: Efficient key-range iteration with prefix filtering
+- **Bloom Filters**: Fast negative lookups to reduce unnecessary disk reads
+- **Batch Operations**: Atomic multi-key writes with put/delete/merge semantics
+- **Secondary Indices**: Custom index definitions with automatic maintenance
+- **Compaction Control**: Manual trigger and status monitoring
+- **Backup/Restore**: Consistent checkpoint creation and recovery
+
+```typescript
+// Initialize with custom configuration
+await rocksDbService.initialize({
+  dbPath: 'my-hypergraph-db',
+  enableBloomFilters: true,
+  compression: 'lz4',
+  enableCompaction: true
+});
+
+// Efficient range queries
+const result = await rocksDbService.rangeQuery<HypergraphNode>({
+  columnFamily: 'nodes',
+  prefix: 'user:',
+  limit: 100
+});
+
+// Batch operations
+await rocksDbService.batchWrite([
+  { type: 'put', columnFamily: 'nodes', key: 'node-1', value: JSON.stringify(node1) },
+  { type: 'put', columnFamily: 'nodes', key: 'node-2', value: JSON.stringify(node2) },
+  { type: 'delete', columnFamily: 'nodes', key: 'old-node' }
+]);
+
+// Bulk import for large datasets
+const { inserted, updated } = await rocksDbService.bulkPutNodes(nodesArray);
+
+// Secondary index for fast lookups
+await rocksDbService.createIndex({
+  name: 'by-type',
+  sourceColumnFamily: 'nodes',
+  keyExtractor: 'node_type',
+  unique: false,
+  sparse: false
+});
+
+// Backup and restore
+await rocksDbService.createBackup('checkpoint-2026-08-14');
+await rocksDbService.restoreFromBackup('checkpoint-2026-08-14');
+```
+
+**Hybrid hypergraph backend (E.2 / E.3):** `HypergraphPersistenceService` can switch
+durable backends at runtime via `setBackend('indexeddb' | 'rocksdb' | 'atomspace')`.
+The `'rocksdb'` path uses `RocksDbEngine` (LSM + optional IndexedDB durability).
+`RocksDbHypergraphPersistenceService` is a standalone `IHypergraphPersistenceService`
+on the same engine. Warm-tier demotion/restore, range queries, compaction, and
+optional HTTP cloud backup (`configureCloudStorage` / `uploadBackupToCloud`) are
+available on the hypergraph persistence surface.
+
+```typescript
+await persistence.setBackend('rocksdb');
+await persistence.demoteToWarmTier();
+await persistence.rangeQueryNodes('tbl_', 50);
+persistence.configureCloudStorage({ endpointUrl: 'https://…' });
+await persistence.uploadBackupToCloud();
+```
+
+### OpenCog Hyperon AtomSpace Backend (Phase B)
+
+`IAtomSpaceBackendService` / `AtomSpaceBackendService` provides AtomSpace-native
+storage (B.1 + B.3): a content-addressed atom table where identity follows
+AtomSpace semantics (nodes by `(type, name)`, links by `(type, outgoing)`),
+`HypergraphNode` ↔ Node/Link atom mapping with lossless round trips (hypergraph
+identity carried in atom `values`), salience ↔ `TruthValue` conversion
+(`strength`/`confidence` with count-based revision on upsert), and a recursive
+pattern matcher exposing GetLink (`get()` — variable groundings with type
+restrictions) and BindLink (`bind()` — rewrite-template instantiation)
+semantics. The persistent layer connects to an AtomSpace-Rocks-backed bridge
+over HTTP with capability negotiation, lazy `loadAtom`, cursor-paginated
+`fetchAtomPage`/`streamAtoms` (falling back to local pages when disconnected),
+and `persistAll` with gzip compression for network transfer.
+
+`IHyperonService` / `HyperonService` embeds a MeTTa interpreter (B.2):
+S-expression programs with `(= pattern result)` nondeterministic rewrite
+rules, `match`/`if`/`quote` special forms, grounded arithmetic/comparison/
+logic operations, a persistent atom space, and bidirectional
+TypeScript ↔ MeTTa binding (`jsToAtom`/`atomToJs`). `importHypergraph()`
+projects the hypergraph store into MeTTa facts, and `runPLNDeduction()`
+executes the PLN deduction rule natively in MeTTa — persisting conclusions
+as `Inferred` hypergraph links and registering their truth values with
+`PLNReasoningService` so URE forward chaining builds on MeTTa-derived
+results.
+
+On the Python side (B.4), `azure_integration/atomspace_transport.py` adds
+bidirectional incremental sync (`sync` with `AtomDeltaTracker` delta
+updates), paged retrieval (`fetch_atoms`/`fetch_all_atoms`),
+AtomSpace-native reasoning via REST (`reason_native`), pattern-match
+queries (`query`), and distributed query federation across multiple remote
+AtomSpaces (`FederatedAtomSpaceClient` — merged, uuid-deduplicated fan-out
+reads with per-endpoint provenance and error isolation).
 
 ### Thinking Protocol Phases
 
@@ -420,6 +574,39 @@ Available through Command Palette (`Ctrl+Shift+P`):
 - `Zone-Cog: Show Collaborative Session Log` — View the merged transcript of own and peer thinking phases and annotations
 - `Zone-Cog: Annotate Latest Collaborative Phase` — Attach a shared remark to the most recent phase in the transcript (own or a peer's)
 
+### Phase D - Multi-User Cognitive Workspaces
+- `Zone-Cog: Create Multi-User Cognitive Workspace` — Open a session other machines can join; the session code is copied to the clipboard
+- `Zone-Cog: Join Multi-User Cognitive Workspace` — Join by session code as editor, commenter, or observer
+- `Zone-Cog: Show Cognitive Workspace Participants` — See who is present, their role, and where their attention sits
+
+Sessions reach other machines over a WebSocket relay when one is configured
+(`ICollaborationBackendService.configure({ relayUrl })`) and otherwise fall back
+to the same-machine `BroadcastChannel`, so a workspace works with or without a
+relay. Once a session is active the collaborative reasoning transcript moves
+onto it automatically, so thinking phases, annotations, and decisions reach
+every participant rather than only the windows on this machine.
+
+Concurrent edits to shared workspace documents are reconciled with operational
+transformation (`common/collaborationOT.ts`): the session host sequences
+operations, clients transform their outstanding work against the sequenced
+stream, and every replica converges on the same content. Hosting is derived
+rather than claimed — every peer applies the same rule to the same announced
+participant list — so sequencing survives the host leaving without any peer
+being able to seize it.
+
+Access is governed by four roles:
+
+| Role | Manage session | Create/edit documents | Annotate | Vote | Share presence |
+|---|---|---|---|---|---|
+| **Owner** | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Editor** | — | ✅ | ✅ | ✅ | ✅ |
+| **Commenter** | — | — | ✅ | ✅ | ✅ |
+| **Observer** | — | — | — | — | ✅ |
+
+Permissions are enforced on inbound messages by the sender's role, not just
+locally, so a tampered client cannot write past its role. Sessions are
+persisted as hypergraph nodes and can be resumed with `recoverSession()`.
+
 ## Panel Views
 
 The Zone-Cog panel (View > Zone-Cog) includes seven dashboard views:
@@ -450,6 +637,11 @@ services/zonecog/
 │   ├── schemaPerception.ts        # ISchemaPerceptionService interface
 │   ├── aphrodite.ts               # IAphroditeService interface (LLM engine)
 │   ├── cognitiveAgents.ts         # Cognitive agent interfaces
+│   ├── atomSpaceBackend.ts        # IAtomSpaceBackendService (Hyperon AtomSpace)
+│   ├── hyperon.ts                 # IHyperonService (MeTTa) interface and types
+│   ├── collaborationBackend.ts    # ICollaborationBackendService, roles, wire protocol
+│   └── rocksDbPersistence.ts      # IRocksDbPersistenceService, column families, range queries
+│   ├── collaborationOT.ts         # Operational transformation engine
 │   └── cognitiveWorkflowAutomation.ts # Workflow DSL and automation
 ├── browser/
 │   ├── zonecogService.ts          # ZoneCogService implementation
@@ -470,6 +662,13 @@ services/zonecog/
 │   ├── performanceAdvisorAgent.ts # Performance advisor agent
 │   ├── dataPatternAgent.ts        # Data pattern agent
 │   ├── cognitiveWorkflowAutomationService.ts # Workflow engine
+│   ├── atomSpaceBackendService.ts # AtomSpace-native storage + persistence
+│   ├── hyperonService.ts          # MeTTa interpreter + native PLN deduction
+│   ├── collaborationBackendService.ts # Multi-user sessions, presence, OT sync
+│   ├── rocksDbPersistenceService.ts # IRocksDbPersistenceService (KV API)
+│   ├── rocksDbEngine.ts           # LSM engine (memtable/SST/bloom/compaction)
+│   ├── rocksDbHypergraphPersistenceService.ts # IHypergraphPersistenceService on RocksDbEngine
+│   ├── cloudBackup.ts             # Optional HTTP cloud backup helpers
 │   └── zonecog.contribution.ts    # DI service registration
 ├── test/
 │   └── browser/

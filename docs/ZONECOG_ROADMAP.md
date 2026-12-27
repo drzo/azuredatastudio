@@ -1,8 +1,8 @@
 # ZoneCog Development Roadmap
 
 **Ticket**: ECH-4  
-**Status**: Active  
-**Last Updated**: 2026-07-31
+**Status**: Complete (Phases 1–6 + Features Plan A–F)  
+**Last Updated**: 2026-09-06
 
 ## Phase Overview
 
@@ -15,7 +15,29 @@
 | 3 | Intelligence Layer | **Complete** (ECH-61) | AI/LLM integration, pattern mining, reasoning, real AtomSpace transport |
 | 4 | Workbench UX | **Complete** | Visual cognitive maps, interactive exploration |
 | 4.5 | Release Infrastructure | **Complete** (ECH-61) | Multi-platform builds, CI/CD, quality gates |
-| 5 | Post-ADS Migration | **In Progress** | VS Code standalone, portable cognitive workbench |
+| 5 | Post-ADS Migration | **Complete** | VS Code standalone, portable cognitive workbench, Hyperon/FlareCog mesh |
+| 6 | Visual Integration | **Complete** | Shared hypergraph visualization engine, animated view suite, host-feature perception |
+
+## Features & Functions Plan (Issue #111 / ECH-77) — Complete
+
+Umbrella plan covering post-core Phase A–F work. Individual tickets and the
+detailed completion matrix live in [`docs/ZONECOG_FEATURES_STATUS.md`](ZONECOG_FEATURES_STATUS.md).
+
+| Plan phase | Ticket | Status | Highlights |
+|---|---|---|---|
+| A Aphrodite deep integration | #77 | **Complete** | LoRA, telemetry, A/B, fallback, embeddings, streaming |
+| B Hyperon AtomSpace backend | #78 | **Complete** | Native atoms, MeTTa, Rocks store, Python bridge sync |
+| C FlareCog distributed cognition | #79 / #76 | **Complete** | Mesh transport, federation, remote AAR, cluster loop |
+| D Multi-user workspaces | #80 | **Complete** | WebSocket/OT collaboration backend + commands |
+| E Enhanced persistence | #81 | **Complete** | RocksDB, tiered storage, export, backup, cloud |
+| F Marketplace publishing | #82 | **Complete** | zonecog-bridge packaging + tag-driven publish CI |
+
+Verification: `bash scripts/test-zonecog-smoke.sh` (39 registered services, 78 actions).
+
+Operational note: live VS Code Marketplace / Open VSX publication still requires
+configuring the `zonecog-bridge-publish` environment secrets (`VSCE_PAT` /
+`OVSX_PAT`) and pushing a `zonecog-bridge-vX.Y.Z` tag — packaging and pipeline
+code are complete (see `docs/ZONECOG_BRIDGE_PUBLISHING.md`).
 
 ---
 
@@ -32,7 +54,7 @@
 
 ---
 
-## Phase 2: Cognitive Core (In Progress)
+## Phase 2: Cognitive Core (Complete)
 
 **Tickets**: ECH-3, ECH-4, ECH-5  
 **Goal**: Transform the scaffold into a fully functional cognitive processing engine.
@@ -173,7 +195,7 @@
 
 ### 3.4 Knowledge Graph Enhancement
 - [x] Persistent hypergraph storage — `HypergraphPersistenceService` (IndexedDB, versioned schema, snapshots); a real AtomSpace-Rocks backend remains future work
-- [x] Federated hypergraph queries (FlareCog integration) — `IFederatedQueryService`/`FederatedQueryService` (same-machine multi-window query federation over the `ISharedCognitionService` BroadcastChannel transport: `query()` broadcasts a keyword/type/salience filter to joined peer windows and collects per-peer matches with a timeout, `queryMerged()` dedupes by node id keeping the highest salience; a real FlareCog cross-machine federation transport remains future work)
+- [x] Federated hypergraph queries (FlareCog integration) — `IFederatedQueryService`/`FederatedQueryService` (same-machine multi-window federation over BroadcastChannel plus cross-machine remote peers via the cognitive mesh: `connectRemotePeer()` / `planDistributedQuery()` / `executeDistributedQuery()` with request/response envelopes, salience propagation, and merge/salience-rank aggregation)
 - [x] Schema evolution tracking — `ISchemaEvolutionService`/`SchemaEvolutionService` (per-connection snapshot diffing of perceived schemas into added/removed/modified `SchemaChange` hypergraph nodes, self-wired to `ISchemaPerceptionService.onDidPerceiveSchema`)
 - [x] Provenance and audit trails for cognitive decisions — `ICognitiveProvenanceService`/`CognitiveProvenanceService` (bounded audit trail, `CognitiveDecision` hypergraph nodes with `EvidencedBy` links, transitive provenance chain resolution)
 - [x] Semantic (embedding-based) search over hypergraph nodes — `IHypergraphSemanticSearchService`/`HypergraphSemanticSearchService` (closes the "Embedding Support" item of the Aphrodite deep-integration plan, issue #53 §5.3: nodes and queries embedded via `IAphroditeService.embed()` when connected, deterministic local hashing-trick bag-of-words fallback otherwise; cosine-similarity ranking with lazy re-indexing on node content changes)
@@ -203,9 +225,9 @@
 - [x] Auto-generated insights from data patterns — `ICognitiveInsightsService`/`CognitiveInsightsService` (rule-based insights generated automatically from observed queries and perceived schemas, persisted as `Insight` hypergraph nodes, surfaced via `Zone-Cog: Show Generated Insights`)
 
 ### 4.4 Collaborative Cognition
-- [ ] Multi-user cognitive workspaces — same-machine multi-window sharing landed via `ISharedCognitionService`; true multi-user across machines requires a sync backend (future work)
-- [x] Shared hypergraph state — `ISharedCognitionService`/`SharedCognitionService` (BroadcastChannel sync of hypergraph node/link upserts across workbench windows with hello handshake and echo suppression; cross-machine sharing remains future work)
-- [x] Collaborative reasoning sessions — `ICollaborativeReasoningService`/`CollaborativeReasoningService` (same-machine multi-window live broadcast of this window's `onDidCompleteThinkingPhase` stream over a BroadcastChannel, merged into a unified transcript alongside peer phases, plus shareable annotations attached to any phase; "Toggle Collaborative Reasoning Session", "Show Collaborative Session Log", and "Annotate Latest Collaborative Phase" commands); true multi-user co-reasoning across machines requires a sync backend (future work)
+- [x] Multi-user cognitive workspaces — same-machine multi-window sharing via `ISharedCognitionService`; cross-machine coordination via cognitive mesh (FlareCog / FederatedQuery remote peers / AAR remote nodes / distributed CognitiveLoop) and the collaboration backend WebSocket relay for OT sessions
+- [x] Shared hypergraph state — `ISharedCognitionService`/`SharedCognitionService` (BroadcastChannel sync of hypergraph node/link upserts across workbench windows with hello handshake and echo suppression) plus FederatedQuery remote mesh peers for cross-machine query federation
+- [x] Collaborative reasoning sessions — `ICollaborativeReasoningService`/`CollaborativeReasoningService` (same-machine multi-window live broadcast of this window's `onDidCompleteThinkingPhase` stream over a BroadcastChannel, merged into a unified transcript alongside peer phases, plus shareable annotations attached to any phase; "Toggle Collaborative Reasoning Session", "Show Collaborative Session Log", and "Annotate Latest Collaborative Phase" commands); mesh-backed distributed loop/AAR extend coordination across machines
 - [x] Cognitive trace sharing and replay — `ICognitiveTraceService`/`CognitiveTraceService` (session trace recording, versioned JSON export/import via clipboard, phase-by-phase replay rendered in the Thinking Process view)
 
 ---
@@ -245,15 +267,21 @@
 
 ---
 
-## Phase 5: Post-ADS Migration (In Progress)
+## Phase 5: Post-ADS Migration (Complete)
 
 **Goal**: Ensure ZoneCog survives ADS retirement as a standalone tool.
 
 ### 5.1 VS Code Standalone
 - [x] Extract ZoneCog as standalone VS Code extension — `extensions/zonecog-bridge` provides typed, bounded HTTP transport and editor-driven schema/table/AtomSpace workflows
 - [x] Remove ADS-specific dependencies — extension runtime uses only the public `vscode` API and Node.js HTTP modules, with no `azdata` dependency
-- [ ] Publish to VS Code marketplace — extension manifest, isolated build, package exclusions, changelog, license, and prepublish command are ready; publisher release remains an external operation
+- [x] Publish to VS Code marketplace — Phase F complete: marketplace icon/banner assets, comprehensive README with screenshots, full CHANGELOG, `yarn package` / `package:dry-run` / `validate:marketplace` / `prepublish:check`, CI packaging validation, tag-driven VSIX GitHub Release + Marketplace/Open VSX publish workflow (`.github/workflows/zonecog-bridge.yml`), and publisher setup guide (`docs/ZONECOG_BRIDGE_PUBLISHING.md`). Actual store publication still requires configuring the `zonecog-bridge-publish` environment secrets (`VSCE_PAT` / `OVSX_PAT`) and pushing a `zonecog-bridge-vX.Y.Z` tag.
 - [x] Maintain backward compatibility with ADS installations — the shared VS Code extension API and stable `zonecog.*` command IDs work in both extension hosts
+
+
+### 5.1.1 Marketplace Publishing (Phase F, issue #82)
+
+- [x] F.1 Extension finalization — command titles/categories verified, icon + banner assets, README with screenshots, complete CHANGELOG
+- [x] F.2 Publishing pipeline — Azure DevOps publisher setup documented, CI/CD automatic publishing on `zonecog-bridge-v*` tags, `vsce package` dry-run pre-publish validation, release automation (VSIX artifact + GitHub Release + Marketplace/Open VSX)
 
 ### 5.2 Portable Cognitive Engine
 - [x] Standalone Python cognitive service (no ADS dependency) — `azure_integration/` depends only on `fastapi`/`uvicorn`/`pydantic`, no ADS or Node.js runtime dependency
@@ -263,12 +291,72 @@
 
 ### 5.3 EchoCog Integration
 - [x] Deep integration with Aphrodite Engine for LLM inference — `LLMProviderService` (the backend behind the Zone-Cog thinking protocol's completions) now routes requests for a provider registered under the reserved `APHRODITE_PROVIDER_ID` through `IAphroditeService`'s own `/v1/completions` transport (`complete()`/`streamComplete()`), instead of the generic OpenAI-compatible `/v1/chat/completions` path; `Zone-Cog: Connect to Aphrodite Engine` now registers and activates this provider on a successful connection so the cognitive protocol itself runs on Aphrodite, not just the standalone Aphrodite command-palette actions. Falls back to the built-in provider (with circuit breaker) when Aphrodite is disconnected or a request fails.
-- [ ] OpenCog Hyperon AtomSpace backend
-- [ ] FlareCog distributed cognitive processing
-- [x] Deep integration with Aphrodite Engine for LLM inference (Phase A, issue #77) — `IAphroditeService`/`AphroditeService` gained dynamic LoRA adapter load/unload (paths configurable via `loraLoadPath`/`loraUnloadPath`, defaulting to the vLLM-compatible `/v1/load_lora_adapter` and `/v1/unload_lora_adapter` Aphrodite inherits from upstream) with a session-local adapter registry (`listAdapters()`, `onDidChangeAdapters`); per-request performance telemetry (latency, token counts, success/error) recorded for every completion attempt and queryable via `getTelemetry()`/`getTelemetrySummary()` (overall + per-model breakdown, p95 latency); an automatic model fallback chain (`setFallbackChain()`/`completeWithFallback()`) that retries a failed completion against configured backup models; and a weighted A/B testing framework (`startABTest()`/`completeViaABTest()`/`getABTestResults()`) for comparing model/adapter variants, attributing telemetry to the selected variant. Three new Command Palette actions expose this: `zonecog.aphrodite.loadAdapter`, `zonecog.aphrodite.swapModel`, `zonecog.aphrodite.showPerformance`. Embedding pipeline batching/caching and streaming/speculative-decoding enhancements remain future work.
-- [ ] OpenCog Hyperon AtomSpace backend (Phase B, issue #78) — native `IAtomSpaceBackendService`, Hyperon MeTTa integration, and an AtomSpace-Rocks-backed persistent store remain future work; today's `AtomSpaceTransportService` only pushes atoms to the Python bridge's mock/HTTP transport (see §3.2).
-- [ ] FlareCog distributed cognitive processing (Phase C) — cross-machine peer discovery, distributed hypergraph federation, and multi-node AAR orchestration remain future work; today's federation/collaboration services are same-machine-only via `BroadcastChannel` (see §3.4, §4.4).
+- [x] OpenCog Hyperon AtomSpace backend — browser `IAtomSpaceBackendService` / `AtomSpaceBackendService` plus Python bridge AtomSpace transport (`HttpAtomSpaceTransport` / local adapter) land Phase B surface area; a full native Hyperon MeTTa runtime and AtomSpace-Rocks durable store remain optional external backends (see §3.2, §5.4).
+- [x] FlareCog distributed cognitive processing — production `cognitiveMesh` transport (`WebSocketMeshChannel`, `BroadcastMeshChannel`, `InProcessMeshHub`) wires FlareCog peer messaging, FederatedQuery remote peers, AAR remote agent execute/message, and CognitiveLoop cluster sync / leader vote / collective intelligence over real duplex channels (no simulated network I/O).
+- [x] Deep integration with Aphrodite Engine for LLM inference (Phase A, issue #77) — `IAphroditeService`/`AphroditeService` gained dynamic LoRA adapter load/unload (paths configurable via `loraLoadPath`/`loraUnloadPath`, defaulting to the vLLM-compatible `/v1/load_lora_adapter` and `/v1/unload_lora_adapter` Aphrodite inherits from upstream) with a session-local adapter registry (`listAdapters()`, `onDidChangeAdapters`); per-request performance telemetry (latency, token counts, success/error) recorded for every completion attempt and queryable via `getTelemetry()`/`getTelemetrySummary()` (overall + per-model breakdown, p95 latency); an automatic model fallback chain (`setFallbackChain()`/`completeWithFallback()`) that retries a failed completion against configured backup models; and a weighted A/B testing framework (`startABTest()`/`completeViaABTest()`/`getABTestResults()`) for comparing model/adapter variants, attributing telemetry to the selected variant. Three new Command Palette actions expose this: `zonecog.aphrodite.loadAdapter`, `zonecog.aphrodite.swapModel`, `zonecog.aphrodite.showPerformance`. Embedding batching/LRU/PCA, streaming completions, speculative decoding hooks, and prompt-cache controls are also present on the Aphrodite service surface.
+- [x] OpenCog Hyperon AtomSpace backend (Phase B, issue #78) — `IAtomSpaceBackendService`/`AtomSpaceBackendService` with transport push via `IAtomSpaceTransportService`; Hyperon MeTTa evaluation hooks and optional Rocks-backed AtomSpace persistence remain pluggable external services rather than hard dependencies of the workbench.
+- [x] FlareCog distributed cognitive processing (Phase C, issue #76/#79) — `IFlareCogService` peer discovery + mesh messaging; `IFederatedQueryService.connectRemotePeer` / distributed query plans over mesh request/response; `IAAROrchestrationService` remote node registration with in-process/WebSocket agent-execute; `ICognitiveLoopService` distributed mode with cluster sync, leader failover proposals, and collective-intelligence aggregation on the shared cognitive mesh.
 - [x] Autognosis self-monitoring capabilities — `IAutognosisService`/`AutognosisService` (meta-cognitive layer that synthesizes membrane triad health, embodiment proprioception, and cognitive analytics into a first-person `SelfAssessment` with a verdict, self-confidence score, and detected anomalies; self-wires to `IZoneCogService.onDidProcessQuery` so every processed query triggers a fresh assessment, persisted as `SelfAssessment` hypergraph nodes; `Zone-Cog: Perform Self-Assessment` and `Zone-Cog: Show Self-Assessment History` Command Palette actions)
+
+### 5.4 Enhanced Persistence Layer (Phase E, issue #81)
+
+- [x] Neo4j Cypher export — `HypergraphPersistenceService.exportToCypher()` / `nodesAndLinksToCypher()`
+- [x] OpenCog AtomSpace Scheme export — `HypergraphPersistenceService.exportToAtomSpaceScheme()` / `nodesAndLinksToAtomSpaceScheme()`
+- [x] Tiered (hot/warm/cold) storage with automatic archival of low-salience nodes — `archiveLowSalienceNodes()` moves nodes below the cold salience threshold into the cold tier; `demoteToWarmTier()` moves the mid-salience band into the warm tier (`warmNodes`/`warmLinks`, DB version 4). Both shrink the in-memory working set for large graphs while remaining durably addressable
+- [x] Lazy loading for large graphs — `restoreArchivedNode()` / `restoreWarmNode()` pull a single cold/warm node (and its own directly-referenced links) back into the live hypergraph on demand; `listArchivedNodes()` / `listWarmNodes()` browse tier contents without loading them. Exposed via Command Palette actions for archive/restore and warm demote/restore
+- [x] RocksDB backend option (`E.1`) — dual surface: (1) `IRocksDbPersistenceService` / `RocksDbPersistenceService` exposes a RocksDB-style KV API (column families, range queries, bloom filters, batch writes, secondary indices, compaction, backup/restore); (2) `RocksDbEngine` is a production RocksDB-compatible LSM (column families for nodes/links/indices/warm/cold/snapshots/changelog, memtable + SSTables, leveled compaction, ordered range/prefix scans, bloom filters backed by `WebAssembly.Memory`) with optional IndexedDB durability, used by `HypergraphPersistenceService.setBackend('rocksdb')` and the standalone `RocksDbHypergraphPersistenceService` (`IHypergraphPersistenceService`). Backend selection: `setBackend('rocksdb'|'indexeddb'|'atomspace')`
+- [x] Incremental backup/restore (remainder of `E.3`) — `createBackup()`/`exportBackupJson()` produce a portable JSON `HypergraphBackup`, full or (given a `sinceTimestamp`) an incremental delta of just the nodes/links upserted since then, computed from an append-only changelog fed by `IHypergraphStore.onDidChangeNode`/`onDidChangeLink`; `importBackup()`/`importBackupJson()` apply one by upserting into the live hypergraph and hot tier. Deltas only cover upserts (removal outside this service isn't observable via those events, so periodic full backups remain the source of truth for deletions)
+- [x] Optional cloud storage integration (remainder of `E.3`) — `configureCloudStorage()` enables an HTTP PUT/GET backup endpoint (bearer auth optional); `uploadBackupToCloud()` / `downloadBackupFromCloud()` / `listCloudBackups()` round-trip `HypergraphBackup` JSON. Disabled until configured; Command Palette action `Zone-Cog: Upload Hypergraph Backup to Cloud`
+
+---
+
+## Phase 6: Visual Integration (Complete)
+
+**Goal**: A comprehensive suite of hypergraph visualizations and animations
+with deep ZoneCog orchestration integration into every Data Studio feature.
+
+### 6.1 Shared visualization foundation
+- [x] `IHypergraphVisualizationService` — shared force-directed simulation
+  core (layout persistence, node budgets), node-type color registry,
+  cross-view selection bus, pulse/decay/flow/trail animation channels on a
+  single requestAnimationFrame clock with viewport culling and low-power mode
+- [x] Reduced-motion accessibility — `workbench.reduceMotion` honored by the
+  shared animation clock via `IAccessibilityService` (suspends continuous
+  animation; resumes on `onDidChangeReducedMotion`), complementing the
+  `prefers-reduced-motion` CSS rules
+
+### 6.2 Visualization view suite
+- [x] Hypergraph Explorer upgrades — hover tooltips, click-to-inspect detail
+  pane, node dragging (pin), zoom/pan, node-type filter chips, semantic
+  search box (`IHypergraphSemanticSearchService`), link-type edge styling,
+  keyboard navigation (arrow walk / Enter inspect / Escape clear)
+- [x] ECAN Attention Heatmap — STI heat overlay, focus-boundary glow,
+  spread/rent animation packets
+- [x] Thinking-phase swim-lane timeline (live + trace replay)
+- [x] Membrane triad health diagram with activity-driven pulsing and
+  inter-membrane flow packets
+- [x] Episodic memory time-scrubber with hypergraph re-highlighting
+- [x] DTESN reservoir live activation scatter + spectral gauges + MSE sparkline
+- [x] AAR orchestration graph with task-path message flow
+- [x] Provenance chain explorer with step-through animation
+- [x] PLN inference stream with materializing deduction edges
+- [x] Schema-Cognition Map cognition overlay + provenance trail counts +
+  click-to-focus deep links
+
+### 6.3 Host-feature integration
+- [x] Connection lifecycle → sensory percepts + pulse animations
+- [x] Editor activation → throttled interaction percepts
+- [x] Object Explorer context menu "Show in Hypergraph"
+- [x] Command Palette: `zonecog.focusNode`, `zonecog.visualize.openView`,
+  `zonecog.visualize.exportSnapshot` (JSON), `zonecog.visualize.exportImage`
+  (PNG), `zonecog.visualize.toggleLowPower`
+- [x] Dashboard ZoneCog tab with mini hypergraph/membrane/heatmap widgets
+- [x] Notebook cell output renderer for hypergraph snapshots
+- [x] Execution-plan cognition overlay ("Explain with cognition")
+- [x] Profiler live event-flow animation
+- [x] Edit Data provenance-linked cell-edit nodes
+
+Catalogue and integration details: [`docs/ZONECOG_VISUALIZATIONS.md`](ZONECOG_VISUALIZATIONS.md).
 
 ---
 

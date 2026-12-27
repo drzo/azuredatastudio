@@ -229,4 +229,333 @@ suite('AAR Orchestration Service Tests', () => {
 		assert.ok(!result.success, 'Expired task should fail');
 		assert.ok(result.error?.includes('expired'));
 	});
+
+	// --- Distributed AAR Orchestration Tests (Phase C.3: FlareCog) ---
+
+	function remoteNode(id: string, name: string, address: string, online = true) {
+		return {
+			id,
+			name,
+			address,
+			online,
+			lastHeartbeat: Date.now(),
+			maxAgents: 10,
+		};
+	}
+
+	test('should have empty remote nodes initially', () => {
+		const nodes = aarService.getRemoteNodes();
+		assert.strictEqual(nodes.length, 0);
+	});
+
+	test('should register remote cognitive node', () => {
+		const ok = aarService.registerRemoteNode(remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765'));
+		assert.ok(ok);
+
+		const nodes = aarService.getRemoteNodes();
+		assert.strictEqual(nodes.length, 1);
+		assert.strictEqual(nodes[0].id, 'remote-node-1');
+		assert.strictEqual(nodes[0].name, 'Remote Node 1');
+		assert.strictEqual(nodes[0].online, true);
+		assert.deepStrictEqual(nodes[0].hostedAgents, []);
+		assert.strictEqual(nodes[0].load, 0);
+	});
+
+	test('should not register duplicate remote nodes', () => {
+		const node = remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765');
+		assert.ok(aarService.registerRemoteNode(node));
+		assert.ok(!aarService.registerRemoteNode(node));
+		assert.strictEqual(aarService.getRemoteNodes().length, 1);
+	});
+
+	test('should unregister remote cognitive node', () => {
+		aarService.registerRemoteNode(remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765'));
+		assert.ok(aarService.unregisterRemoteNode('remote-node-1'));
+		assert.strictEqual(aarService.getRemoteNodes().length, 0);
+	});
+
+	test('should spawn remote agent', async () => {
+		aarService.registerRemoteNode(remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765'));
+
+		const result = await aarService.spawnRemoteAgent({
+			targetNodeId: 'remote-node-1',
+			priority: 0.7,
+			agent: {
+				id: 'remote-agent-1',
+				name: 'Remote Agent 1',
+				role: 'custom',
+				capabilities: ['test'],
+				active: true,
+			},
+		});
+
+		assert.ok(result.success);
+		assert.ok(result.agent);
+		assert.strictEqual(result.agent!.id, 'remote-agent-1');
+		assert.strictEqual(result.agent!.hostNodeId, 'remote-node-1');
+		assert.strictEqual(result.nodeId, 'remote-node-1');
+	});
+
+	test('should fail when spawning agent on unknown node', async () => {
+		const result = await aarService.spawnRemoteAgent({
+			targetNodeId: 'unknown-node',
+			priority: 0.5,
+			agent: {
+				id: 'remote-agent-1',
+				name: 'Remote Agent 1',
+				role: 'custom',
+				capabilities: ['test'],
+				active: true,
+			},
+		});
+
+		assert.strictEqual(result.success, false);
+		assert.ok(result.error);
+	});
+
+	test('should fail when spawning agent on offline node', async () => {
+		aarService.registerRemoteNode(remoteNode('offline-node', 'Offline', 'host:1', false));
+		const result = await aarService.spawnRemoteAgent({
+			targetNodeId: 'offline-node',
+			priority: 0.5,
+			agent: {
+				id: 'remote-agent-1',
+				name: 'Remote Agent 1',
+				role: 'custom',
+				capabilities: [],
+				active: true,
+			},
+		});
+		assert.strictEqual(result.success, false);
+	});
+
+	test('should get remote agents', async () => {
+		aarService.registerRemoteNode(remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765'));
+
+		await aarService.spawnRemoteAgent({
+			targetNodeId: 'remote-node-1',
+			priority: 0.5,
+			agent: {
+				id: 'remote-agent-1',
+				name: 'Remote Agent 1',
+				role: 'custom',
+				capabilities: [],
+				active: true,
+			},
+		});
+
+		const agents = aarService.getRemoteAgents();
+		assert.strictEqual(agents.length, 1);
+		assert.strictEqual(agents[0].id, 'remote-agent-1');
+		assert.strictEqual(agents[0].hostNodeId, 'remote-node-1');
+	});
+
+	test('should migrate agent between nodes', async () => {
+		aarService.registerRemoteNode(remoteNode('node-1', 'Node 1', 'host1:8765'));
+		aarService.registerRemoteNode(remoteNode('node-2', 'Node 2', 'host2:8766'));
+
+		await aarService.spawnRemoteAgent({
+			targetNodeId: 'node-1',
+			priority: 0.5,
+			agent: {
+				id: 'migrating-agent',
+				name: 'Migrating Agent',
+				role: 'custom',
+				capabilities: [],
+				active: true,
+			},
+		});
+
+		const result = await aarService.migrateAgent({
+			agentId: 'migrating-agent',
+			sourceNodeId: 'node-1',
+			targetNodeId: 'node-2',
+			reason: 'load-balancing',
+		});
+
+		assert.ok(result.success);
+		assert.strictEqual(result.agentId, 'migrating-agent');
+		assert.strictEqual(result.sourceNodeId, 'node-1');
+		assert.strictEqual(result.targetNodeId, 'node-2');
+
+		const agents = aarService.getRemoteAgents();
+		assert.strictEqual(agents[0].hostNodeId, 'node-2');
+	});
+
+	test('should fail migration for unknown agent', async () => {
+		aarService.registerRemoteNode(remoteNode('node-1', 'Node 1', 'host1:8765'));
+		aarService.registerRemoteNode(remoteNode('node-2', 'Node 2', 'host2:8766'));
+
+		const result = await aarService.migrateAgent({
+			agentId: 'unknown-agent',
+			sourceNodeId: 'node-1',
+			targetNodeId: 'node-2',
+			reason: 'manual',
+		});
+
+		assert.strictEqual(result.success, false);
+		assert.ok(result.error);
+	});
+
+	test('should send message to remote agent', async () => {
+		aarService.registerRemoteNode(remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765'));
+
+		await aarService.spawnRemoteAgent({
+			targetNodeId: 'remote-node-1',
+			priority: 0.5,
+			agent: {
+				id: 'remote-agent-1',
+				name: 'Remote Agent 1',
+				role: 'custom',
+				capabilities: [],
+				active: true,
+			},
+		});
+
+		await aarService.sendAgentMessage({
+			fromAgentId: BUILTIN_AGENT_IDS.ORCHESTRATOR,
+			toAgentId: 'remote-agent-1',
+			type: 'request',
+			payload: { action: 'test' },
+		});
+
+		const stats = aarService.getDistributedStats();
+		assert.ok(stats.messagesSent >= 1);
+		assert.ok(stats.messagesReceived >= 1);
+	});
+
+	test('should propose consensus and accept votes', async () => {
+		const voters = [BUILTIN_AGENT_IDS.THINKER, BUILTIN_AGENT_IDS.ACTOR];
+		const proposal = await aarService.proposeConsensus(
+			'decision',
+			{ topic: 'test-decision', options: ['option-a', 'option-b'] },
+			voters,
+			0.5,
+			5000
+		);
+
+		assert.ok(proposal.id.length > 0);
+		assert.strictEqual(proposal.status, 'pending');
+		assert.strictEqual(proposal.type, 'decision');
+		assert.deepStrictEqual(proposal.voters, voters);
+		assert.ok(proposal.votes instanceof Map);
+
+		const pending = aarService.getPendingConsensusProposals();
+		assert.ok(pending.some(p => p.id === proposal.id));
+
+		assert.ok(aarService.voteOnConsensus(proposal.id, BUILTIN_AGENT_IDS.THINKER, true));
+		assert.ok(aarService.voteOnConsensus(proposal.id, BUILTIN_AGENT_IDS.ACTOR, true));
+
+		const resolvedPending = aarService.getPendingConsensusProposals();
+		assert.ok(!resolvedPending.some(p => p.id === proposal.id));
+	});
+
+	test('should reject unauthorized consensus votes', async () => {
+		const proposal = await aarService.proposeConsensus(
+			'action',
+			{ action: 'deploy' },
+			[BUILTIN_AGENT_IDS.THINKER],
+			1.0,
+			5000
+		);
+
+		assert.strictEqual(
+			aarService.voteOnConsensus(proposal.id, BUILTIN_AGENT_IDS.ACTOR, true),
+			false
+		);
+	});
+
+	test('should get distributed orchestration stats', () => {
+		aarService.registerRemoteNode(remoteNode('remote-node-1', 'Remote Node 1', 'remote-host:8765'));
+
+		const stats = aarService.getDistributedStats();
+		assert.strictEqual(stats.remoteNodeCount, 1);
+		assert.strictEqual(stats.onlineNodeCount, 1);
+		assert.strictEqual(typeof stats.remoteAgentCount, 'number');
+		assert.strictEqual(typeof stats.messagesSent, 'number');
+		assert.strictEqual(typeof stats.consensusProposalsResolved, 'number');
+	});
+
+	test('should fire onDidChangeRemoteNode event', () => {
+		let firedNode: unknown;
+		aarService.onDidChangeRemoteNode(node => { firedNode = node; });
+
+		aarService.registerRemoteNode(remoteNode('event-test-node', 'Event Test Node', 'event-host:8765'));
+		assert.ok(firedNode);
+	});
+
+	test('should fire onDidChangeAgent when spawning remote agent', async () => {
+		let firedAgent: unknown;
+		aarService.onDidChangeAgent(agent => { firedAgent = agent; });
+
+		aarService.registerRemoteNode(remoteNode('spawn-event-node', 'Spawn Event Node', 'spawn-host:8765'));
+
+		await aarService.spawnRemoteAgent({
+			targetNodeId: 'spawn-event-node',
+			priority: 0.5,
+			agent: {
+				id: 'spawn-event-agent',
+				name: 'Spawn Event Agent',
+				role: 'custom',
+				capabilities: [],
+				active: true,
+			},
+		});
+
+		assert.ok(firedAgent);
+	});
+
+	test('should fire onDidResolveConsensus event', async () => {
+		let firedResult: unknown;
+		aarService.onDidResolveConsensus(result => { firedResult = result; });
+
+		const proposal = await aarService.proposeConsensus(
+			'decision',
+			{ topic: 'event-test' },
+			[BUILTIN_AGENT_IDS.THINKER],
+			1.0,
+			5000
+		);
+
+		aarService.voteOnConsensus(proposal.id, BUILTIN_AGENT_IDS.THINKER, true);
+		assert.ok(firedResult);
+	});
+
+	test('should fire onDidMigrateAgent event', async () => {
+		let firedMigration: unknown;
+		aarService.onDidMigrateAgent(result => { firedMigration = result; });
+
+		aarService.registerRemoteNode(remoteNode('node-a', 'Node A', 'a:1'));
+		aarService.registerRemoteNode(remoteNode('node-b', 'Node B', 'b:2'));
+
+		await aarService.spawnRemoteAgent({
+			targetNodeId: 'node-a',
+			priority: 0.5,
+			agent: {
+				id: 'migrate-event-agent',
+				name: 'Migrate Event Agent',
+				role: 'custom',
+				capabilities: [],
+				active: true,
+			},
+		});
+
+		await aarService.migrateAgent({
+			agentId: 'migrate-event-agent',
+			sourceNodeId: 'node-a',
+			targetNodeId: 'node-b',
+			reason: 'optimization',
+		});
+
+		assert.ok(firedMigration);
+	});
+
+	test('should list online remote nodes only', () => {
+		aarService.registerRemoteNode(remoteNode('online-node', 'Online', 'on:1', true));
+		aarService.registerRemoteNode(remoteNode('offline-node', 'Offline', 'off:1', false));
+
+		const online = aarService.getOnlineRemoteNodes();
+		assert.strictEqual(online.length, 1);
+		assert.strictEqual(online[0].id, 'online-node');
+	});
 });

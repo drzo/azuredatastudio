@@ -66,6 +66,18 @@ import { IAtomSpaceTransportService } from 'sql/workbench/services/zonecog/commo
 import { AtomSpaceTransportService } from 'sql/workbench/services/zonecog/browser/atomSpaceTransportService';
 import { IAutognosisService } from 'sql/workbench/services/zonecog/common/autognosis';
 import { AutognosisService } from 'sql/workbench/services/zonecog/browser/autognosisService';
+import { IAtomSpaceBackendService } from 'sql/workbench/services/zonecog/common/atomSpaceBackend';
+import { AtomSpaceBackendService } from 'sql/workbench/services/zonecog/browser/atomSpaceBackendService';
+import { IHyperonService } from 'sql/workbench/services/zonecog/common/hyperon';
+import { HyperonService } from 'sql/workbench/services/zonecog/browser/hyperonService';
+import { IFlareCogService } from 'sql/workbench/services/zonecog/common/flareCog';
+import { FlareCogService } from 'sql/workbench/services/zonecog/browser/flareCogService';
+import { ICollaborationBackendService } from 'sql/workbench/services/zonecog/common/collaborationBackend';
+import { CollaborationBackendService } from 'sql/workbench/services/zonecog/browser/collaborationBackendService';
+import { IRocksDbPersistenceService } from 'sql/workbench/services/zonecog/common/rocksDbPersistence';
+import { RocksDbPersistenceService } from 'sql/workbench/services/zonecog/browser/rocksDbPersistenceService';
+import { IHypergraphVisualizationService } from 'sql/workbench/services/zonecog/common/hypergraphVisualization';
+import { HypergraphVisualizationService } from 'sql/workbench/services/zonecog/browser/hypergraphVisualizationService';
 
 // Register the Hypergraph store (dependency of ZoneCogService)
 registerSingleton(IHypergraphStore, HypergraphStore, InstantiationType.Eager);
@@ -200,3 +212,53 @@ registerSingleton(IAtomSpaceTransportService, AtomSpaceTransportService, Instant
 // self-assessments; closes Phase 5.3 "Autognosis self-monitoring
 // capabilities")
 registerSingleton(IAutognosisService, AutognosisService, InstantiationType.Eager);
+
+// Register the AtomSpace Backend service (OpenCog Hyperon AtomSpace-native
+// storage: HypergraphNode ↔ Node/Link atom mapping, truth value conversion,
+// BindLink/GetLink pattern matching, AtomSpace-Rocks-backed persistence with
+// lazy loading, streaming pagination, and gzip network compression; closes
+// Phase B.1 "AtomSpace native storage interface" and B.3 "Persistent
+// AtomSpace store")
+registerSingleton(IAtomSpaceBackendService, AtomSpaceBackendService, InstantiationType.Eager);
+
+// Register the Hyperon service (embedded MeTTa interpreter: S-expression
+// programs with nondeterministic rewrite rules, match/if/quote special
+// forms, grounded arithmetic, bidirectional TypeScript ↔ MeTTa atom
+// binding, hypergraph import, and MeTTa-native PLN deduction integrated
+// with the PLN reasoning service; closes Phase B.2 "Hyperon MeTTa
+// integration")
+registerSingleton(IHyperonService, HyperonService, InstantiationType.Eager);
+
+// Register Phase C services (FlareCog Distributed Cognitive Processing)
+
+// Register the FlareCog service (distributed cognitive coordination: peer
+// discovery, secure transport, workload partitioning strategies, and
+// cross-node cluster management; closes Phase C.1 "Distributed Cognition
+// Protocol")
+registerSingleton(IFlareCogService, FlareCogService, InstantiationType.Eager);
+
+// Register Phase D services (Multi-User Cognitive Workspaces)
+
+// Register the Collaboration Backend service (cross-machine multi-user
+// sessions: real WebSocket relay transport with same-machine BroadcastChannel
+// fallback, participant presence with shared cursors and cognitive focus,
+// operational transformation over shared workspace documents, a role-based
+// access-control model, consensus voting, and session persistence and
+// recovery; closes Phase D.1 "Collaboration Protocol" and D.2 "Shared Session
+// Management")
+registerSingleton(ICollaborationBackendService, CollaborationBackendService, InstantiationType.Eager);
+
+// Register Phase E services (Enhanced Persistence Layer)
+
+// Register the RocksDB Persistence service (high-performance RocksDB-backed
+// storage: column families for nodes/links/indices, efficient range queries,
+// bloom filters for fast lookups, batch operations, secondary indices,
+// compaction control, and backup/restore; closes Phase E.1 "RocksDB Backend
+// Option")
+registerSingleton(IRocksDbPersistenceService, RocksDbPersistenceService, InstantiationType.Eager);
+
+// Register the Hypergraph Visualization service (shared force-directed
+// simulation core, node-type color registry, cross-view selection bus, and
+// pulse/decay/flow/trail animation channels on a single requestAnimationFrame
+// clock with viewport culling; backs every hypergraph visualization view)
+registerSingleton(IHypergraphVisualizationService, HypergraphVisualizationService, InstantiationType.Eager);

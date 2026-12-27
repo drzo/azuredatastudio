@@ -7,15 +7,32 @@ import {
 	ICognitiveLoopService,
 	CognitiveLoopIteration,
 	CognitiveLoopPhase,
-	CognitiveLoopState
+	CognitiveLoopState,
+	DistributedLoopNode,
+	ClusterSyncState,
+	GlobalECANState,
+	CollectiveIntelligenceResult,
 } from 'sql/workbench/services/zonecog/common/cognitiveLoop';
 import { IECANAttentionService } from 'sql/workbench/services/zonecog/common/ecanAttention';
 import { IEmbodiedCognitionService } from 'sql/workbench/services/zonecog/common/embodiedCognition';
 import { ICognitiveWorkspaceService } from 'sql/workbench/services/zonecog/common/cognitiveWorkspace';
 import { IHypergraphStore, ICognitiveMembraneService } from 'sql/workbench/services/zonecog/common/zonecogService';
+import {
+	CognitiveMeshNode,
+	ICognitiveMeshChannel,
+	InProcessMeshHub,
+	createMeshChannel,
+	getDefaultMeshHub,
+} from 'sql/workbench/services/zonecog/browser/cognitiveMeshTransport';
+import {
+	CognitiveMeshEnvelope,
+	CognitiveMeshRequestPayload,
+	CognitiveMeshResponsePayload,
+} from 'sql/workbench/services/zonecog/common/cognitiveMesh';
 import { Disposable } from 'vs/base/common/lifecycle';
 import { Emitter, Event } from 'vs/base/common/event';
 import { ILogService } from 'vs/platform/log/common/log';
+import { generateUuid } from 'vs/base/common/uuid';
 
 /**
  * Default tick interval for the cognitive loop (5 seconds).
@@ -74,11 +91,41 @@ export class CognitiveLoopService extends Disposable implements ICognitiveLoopSe
 	private _lastIterationTime = 0;
 	private readonly _recentIterations: CognitiveLoopIteration[] = [];
 
+	// Distributed cognitive loop state (Phase C: FlareCog)
+	private _distributedMode = false;
+	private _localNodeId = '';
+	private _isLeader = false;
+	private _leaderId: string | undefined;
+	private readonly _clusterNodes = new Map<string, DistributedLoopNode>();
+	private _clusterIteration = 0;
+	private _lastClusterSync = 0;
+	private _syncFailures = 0;
+	private _failoversCompleted = 0;
+	private _globalAttentionUpdates = 0;
+	private _collectiveAggregations = 0;
+	private _globalAttentionalFocus: string[] = [];
+	private readonly _nodeAttentionContributions = new Map<string, string[]>();
+	private readonly _meshHub: InProcessMeshHub = getDefaultMeshHub();
+	private _mesh: CognitiveMeshNode | undefined;
+	/** Node-side mesh endpoints that answer loop-sync / vote / collective ops. */
+	private readonly _nodeSideChannels = new Map<string, ICognitiveMeshChannel>();
+	/** Pending collective-intelligence contributions keyed by `${nodeId}:${topic}`. */
+	private readonly _pendingCollective = new Map<string, unknown>();
+
 	private readonly _onDidCompleteIteration = this._register(new Emitter<CognitiveLoopIteration>());
 	readonly onDidCompleteIteration: Event<CognitiveLoopIteration> = this._onDidCompleteIteration.event;
 
 	private readonly _onDidChangeState = this._register(new Emitter<CognitiveLoopState>());
 	readonly onDidChangeState: Event<CognitiveLoopState> = this._onDidChangeState.event;
+
+	private readonly _onDidChangeClusterSync = this._register(new Emitter<ClusterSyncState>());
+	readonly onDidChangeClusterSync: Event<ClusterSyncState> = this._onDidChangeClusterSync.event;
+
+	private readonly _onDidUpdateGlobalAttention = this._register(new Emitter<GlobalECANState>());
+	readonly onDidUpdateGlobalAttention: Event<GlobalECANState> = this._onDidUpdateGlobalAttention.event;
+
+	private readonly _onDidAggregateCollectiveIntelligence = this._register(new Emitter<CollectiveIntelligenceResult>());
+	readonly onDidAggregateCollectiveIntelligence: Event<CollectiveIntelligenceResult> = this._onDidAggregateCollectiveIntelligence.event;
 
 	constructor(
 		@ILogService private readonly logService: ILogService,
@@ -211,6 +258,7 @@ export class CognitiveLoopService extends Disposable implements ICognitiveLoopSe
 
 	override dispose(): void {
 		this.stop();
+		this.disableDistributedMode();
 		super.dispose();
 	}
 
@@ -521,5 +569,623 @@ export class CognitiveLoopService extends Disposable implements ICognitiveLoopSe
 
 	private _fireStateChange(): void {
 		this._onDidChangeState.fire(this.getState());
+	}
+
+	// -- Distributed Cognitive Loop (Phase C: FlareCog) -----------------------
+
+	enableDistributedMode(nodeId: string, nodeName: string): void {
+		if (this._distributedMode) {
+			this.logService.info('CognitiveLoopService: distributed mode already enabled');
+			return;
+		}
+
+		this._distributedMode = true;
+		this._localNodeId = nodeId;
+		this._isLeader = true; // First node becomes leader by default
+		this._leaderId = nodeId;
+		this._clusterIteration = this._iterationCount;
+		this._lastClusterSync = Date.now();
+
+		// Mesh node for cluster messaging
+		if (this._mesh) {
+			this._mesh.dispose();
+		}
+		this._mesh = new CognitiveMeshNode(
+			nodeId,
+			address => createMeshChannel(address, { hub: this._meshHub })
+		);
+		this._register(this._mesh.onDidReceiveEvent(envelope => this._onClusterMeshEvent(envelope)));
+		this._register(this._mesh.registerHandler('loop-sync', async (envelope) => {
+			const args = envelope.payload?.args as {
+				iteration?: number;
+				cognitiveLoad?: number;
+				attention?: string[];
+			} | undefined;
+			const remoteId = envelope.fromPeerId;
+			const remote = this._clusterNodes.get(remoteId);
+			if (remote) {
+				remote.synchronized = true;
+				remote.currentIteration = args?.iteration ?? remote.currentIteration;
+				remote.lastSyncTime = Date.now();
+				remote.cognitiveLoad = args?.cognitiveLoad ?? remote.cognitiveLoad;
+			}
+			if (args?.attention) {
+				this._nodeAttentionContributions.set(remoteId, args.attention);
+			}
+			return {
+				ok: true,
+				result: {
+					nodeId: this._localNodeId,
+					iteration: this._iterationCount,
+					cognitiveLoad: this._calculateLocalLoad(),
+					isLeader: this._isLeader,
+					attention: this._nodeAttentionContributions.get(this._localNodeId) ?? [],
+				},
+			};
+		}));
+		this._register(this._mesh.registerHandler('collective-contribute', async (envelope) => {
+			const args = envelope.payload?.args as { topic?: string; contribution?: unknown } | undefined;
+			const topic = args?.topic ?? 'default';
+			const stored = this._pendingCollective.get(`${envelope.fromPeerId}:${topic}`);
+			return {
+				ok: true,
+				result: {
+					nodeId: this._localNodeId,
+					topic,
+					contribution: this._pendingCollective.get(`${this._localNodeId}:${topic}`) ?? stored ?? args?.contribution,
+				},
+			};
+		}));
+		this._register(this._mesh.registerHandler('leader-propose', async (envelope) => {
+			const args = envelope.payload?.args as { candidateId?: string; load?: number } | undefined;
+			const candidateId = args?.candidateId ?? envelope.fromPeerId;
+			const candidateLoad = args?.load ?? 1;
+			const localLoad = this._calculateLocalLoad();
+			// Accept if candidate has lower load, or equal load with lexicographically smaller id
+			const accept = candidateLoad < localLoad
+				|| (candidateLoad === localLoad && candidateId <= this._localNodeId);
+			return { ok: true, result: { accept, nodeId: this._localNodeId, load: localLoad } };
+		}));
+
+		// Register self as cluster node
+		const localNode: DistributedLoopNode = {
+			nodeId,
+			nodeName,
+			synchronized: true,
+			currentIteration: this._iterationCount,
+			lastSyncTime: Date.now(),
+			cognitiveLoad: 0,
+			isLeader: true,
+		};
+		this._clusterNodes.set(nodeId, localNode);
+
+		// Local node-side endpoint so peers can reach us on the hub
+		const selfSide = this._meshHub.connect(`loop-node:${nodeId}`);
+		selfSide.onmessage = event => {
+			void this._mesh?.correlator.handleMessage(event.data);
+		};
+		this._nodeSideChannels.set(nodeId, selfSide);
+
+		this.membraneService.recordActivity('autonomic');
+		this._fireClusterSyncChange();
+		this.logService.info(`CognitiveLoopService: distributed mode enabled as leader (node ${nodeId})`);
+	}
+
+	disableDistributedMode(): void {
+		if (!this._distributedMode) {
+			return;
+		}
+
+		this._distributedMode = false;
+		this._isLeader = false;
+		this._leaderId = undefined;
+		for (const channel of this._nodeSideChannels.values()) {
+			channel.close();
+		}
+		this._nodeSideChannels.clear();
+		this._clusterNodes.clear();
+		this._nodeAttentionContributions.clear();
+		this._globalAttentionalFocus = [];
+		this._pendingCollective.clear();
+		if (this._mesh) {
+			this._mesh.dispose();
+			this._mesh = undefined;
+		}
+
+		this._fireClusterSyncChange();
+		this.logService.info('CognitiveLoopService: distributed mode disabled');
+	}
+
+	registerClusterNode(node: Omit<DistributedLoopNode, 'synchronized' | 'currentIteration' | 'lastSyncTime' | 'cognitiveLoad'>): void {
+		if (!this._distributedMode) {
+			this.logService.warn('CognitiveLoopService: cannot register cluster node - distributed mode not enabled');
+			return;
+		}
+
+		const fullNode: DistributedLoopNode = {
+			...node,
+			synchronized: false,
+			currentIteration: 0,
+			lastSyncTime: 0,
+			cognitiveLoad: 0,
+		};
+
+		this._clusterNodes.set(node.nodeId, fullNode);
+		this._mesh?.connectPeer(node.nodeId, node.nodeId);
+
+		// Node-side responder for this cluster member (in-process multi-node)
+		if (!this._nodeSideChannels.has(node.nodeId)) {
+			const nodeSide = this._meshHub.connect(`loop-node:${node.nodeId}`);
+			nodeSide.onmessage = event => {
+				void this._handleRemoteLoopNodeMessage(node.nodeId, nodeSide, event.data);
+			};
+			this._nodeSideChannels.set(node.nodeId, nodeSide);
+		}
+
+		this._fireClusterSyncChange();
+		this.logService.info(`CognitiveLoopService: registered cluster node '${node.nodeName}' (${node.nodeId})`);
+	}
+
+	unregisterClusterNode(nodeId: string): void {
+		if (nodeId === this._localNodeId) {
+			this.logService.warn('CognitiveLoopService: cannot unregister local node');
+			return;
+		}
+
+		const node = this._clusterNodes.get(nodeId);
+		if (!node) {
+			return;
+		}
+
+		this._clusterNodes.delete(nodeId);
+		this._nodeAttentionContributions.delete(nodeId);
+		this._mesh?.disconnectPeer(nodeId);
+		const nodeSide = this._nodeSideChannels.get(nodeId);
+		if (nodeSide) {
+			nodeSide.close();
+			this._nodeSideChannels.delete(nodeId);
+		}
+
+		// If leader left, trigger failover
+		if (nodeId === this._leaderId) {
+			void this.handleLeaderFailover();
+		}
+
+		this._fireClusterSyncChange();
+		this.logService.info(`CognitiveLoopService: unregistered cluster node '${nodeId}'`);
+	}
+
+	getClusterSyncState(): ClusterSyncState {
+		return {
+			distributedMode: this._distributedMode,
+			localNodeId: this._localNodeId,
+			isLeader: this._isLeader,
+			leaderId: this._leaderId,
+			nodes: Array.from(this._clusterNodes.values()),
+			clusterIteration: this._clusterIteration,
+			lastClusterSync: this._lastClusterSync,
+			syncFailures: this._syncFailures,
+			failoversCompleted: this._failoversCompleted,
+		};
+	}
+
+	async syncWithCluster(): Promise<void> {
+		if (!this._distributedMode || !this._mesh) {
+			return;
+		}
+
+		this.membraneService.recordActivity('autonomic');
+
+		try {
+			// Update local node state
+			const localNode = this._clusterNodes.get(this._localNodeId);
+			if (localNode) {
+				localNode.currentIteration = this._iterationCount;
+				localNode.lastSyncTime = Date.now();
+				localNode.cognitiveLoad = this._calculateLocalLoad();
+				localNode.synchronized = true;
+			}
+
+			const attention = this._nodeAttentionContributions.get(this._localNodeId) ?? [];
+			const peers = Array.from(this._clusterNodes.keys()).filter(id => id !== this._localNodeId);
+
+			await Promise.all(peers.map(async peerId => {
+				try {
+					const response = await this._mesh!.request(peerId, 'loop-sync', {
+						iteration: this._iterationCount,
+						cognitiveLoad: this._calculateLocalLoad(),
+						attention,
+					}, 2000);
+					if (response.ok && response.result && typeof response.result === 'object') {
+						const result = response.result as {
+							nodeId?: string;
+							iteration?: number;
+							cognitiveLoad?: number;
+							isLeader?: boolean;
+							attention?: string[];
+						};
+						const remote = this._clusterNodes.get(peerId);
+						if (remote) {
+							remote.synchronized = true;
+							remote.currentIteration = result.iteration ?? remote.currentIteration;
+							remote.cognitiveLoad = result.cognitiveLoad ?? remote.cognitiveLoad;
+							remote.lastSyncTime = Date.now();
+							if (result.isLeader) {
+								this._leaderId = peerId;
+								this._isLeader = false;
+								remote.isLeader = true;
+							}
+						}
+						if (Array.isArray(result.attention)) {
+							this._nodeAttentionContributions.set(peerId, result.attention);
+						}
+					}
+				} catch {
+					const remote = this._clusterNodes.get(peerId);
+					if (remote) {
+						remote.synchronized = false;
+					}
+				}
+			}));
+
+			// Update cluster iteration to highest among synchronized nodes
+			const syncedNodes = Array.from(this._clusterNodes.values()).filter(n => n.synchronized);
+			if (syncedNodes.length > 0) {
+				this._clusterIteration = Math.max(...syncedNodes.map(n => n.currentIteration));
+			}
+
+			this._lastClusterSync = Date.now();
+			this._fireClusterSyncChange();
+
+		} catch {
+			this._syncFailures++;
+			this.membraneService.recordError('autonomic', 'Cluster sync failed');
+			this._fireClusterSyncChange();
+		}
+	}
+
+	private _calculateLocalLoad(): number {
+		// Estimate load based on iteration timing
+		const avgDuration = this._iterationCount > 0
+			? this._totalDurationMs / this._iterationCount
+			: 0;
+		return Math.min(1, avgDuration / this._tickIntervalMs);
+	}
+
+	async proposeAsLeader(): Promise<boolean> {
+		if (!this._distributedMode || !this._mesh) {
+			return false;
+		}
+
+		this.membraneService.recordActivity('cerebral');
+
+		const peers = Array.from(this._clusterNodes.keys()).filter(id => id !== this._localNodeId);
+		const localLoad = this._calculateLocalLoad();
+
+		// If no peers, or current leader is self / missing, claim leadership after peer votes
+		let acceptances = 0;
+		let votes = 0;
+		for (const peerId of peers) {
+			try {
+				const response = await this._mesh.request(peerId, 'leader-propose', {
+					candidateId: this._localNodeId,
+					load: localLoad,
+				}, 1500);
+				votes++;
+				const result = response.result as { accept?: boolean } | undefined;
+				if (response.ok && result?.accept) {
+					acceptances++;
+				}
+			} catch {
+				// Unreachable peers abstain
+			}
+		}
+
+		const quorumMet = peers.length === 0 || (votes > 0 && acceptances >= Math.ceil(votes / 2));
+		const leaderMissing = !this._leaderId || this._leaderId === this._localNodeId
+			|| !this._clusterNodes.get(this._leaderId!)?.synchronized;
+
+		if (quorumMet && (leaderMissing || acceptances === votes)) {
+			this._isLeader = true;
+			this._leaderId = this._localNodeId;
+
+			const localNode = this._clusterNodes.get(this._localNodeId);
+			if (localNode) {
+				localNode.isLeader = true;
+			}
+
+			for (const node of this._clusterNodes.values()) {
+				if (node.nodeId !== this._localNodeId) {
+					node.isLeader = false;
+				}
+			}
+
+			this._mesh.broadcast({
+				kind: 'loop-leader',
+				leaderId: this._localNodeId,
+			});
+
+			this._fireClusterSyncChange();
+			this.logService.info('CognitiveLoopService: became cluster leader');
+			return true;
+		}
+
+		return false;
+	}
+
+	async handleLeaderFailover(): Promise<void> {
+		if (!this._distributedMode) {
+			return;
+		}
+
+		this.membraneService.recordActivity('autonomic');
+
+		// Clear the failed leader so proposeAsLeader can run a mesh vote.
+		const failedLeader = this._leaderId;
+		this._leaderId = undefined;
+		this._isLeader = false;
+		for (const node of this._clusterNodes.values()) {
+			if (node.nodeId === failedLeader) {
+				node.isLeader = false;
+				node.synchronized = false;
+			}
+		}
+
+		const becameLeader = await this.proposeAsLeader();
+		if (becameLeader) {
+			this._failoversCompleted++;
+			this.logService.info('CognitiveLoopService: failover complete - became new leader via mesh vote');
+			return;
+		}
+
+		// Fall back to deterministic lowest-load selection among synchronized peers
+		const eligibleNodes = Array.from(this._clusterNodes.values())
+			.filter(n => n.nodeId !== failedLeader && n.synchronized)
+			.sort((a, b) => a.cognitiveLoad - b.cognitiveLoad || a.nodeId.localeCompare(b.nodeId));
+
+		if (eligibleNodes.length === 0) {
+			this.logService.warn('CognitiveLoopService: no eligible nodes for failover');
+			this._fireClusterSyncChange();
+			return;
+		}
+
+		this._leaderId = eligibleNodes[0].nodeId;
+		this._isLeader = eligibleNodes[0].nodeId === this._localNodeId;
+		for (const node of this._clusterNodes.values()) {
+			node.isLeader = node.nodeId === this._leaderId;
+		}
+		this._failoversCompleted++;
+		this._mesh?.broadcast({ kind: 'loop-leader', leaderId: this._leaderId });
+		this._fireClusterSyncChange();
+		this.logService.info(`CognitiveLoopService: failover complete - new leader is ${this._leaderId}`);
+	}
+
+	getGlobalECANState(): GlobalECANState {
+		return {
+			globalAttentionalFocus: [...this._globalAttentionalFocus],
+			nodeContributions: new Map(this._nodeAttentionContributions),
+			globalAttentionThreshold: 0.5,
+			lastAggregationTime: this._lastClusterSync,
+		};
+	}
+
+	contributeToGlobalAttention(nodeIds: string[]): void {
+		if (!this._distributedMode) {
+			return;
+		}
+
+		this.membraneService.recordActivity('cerebral');
+
+		// Store local contribution
+		this._nodeAttentionContributions.set(this._localNodeId, nodeIds);
+
+		// Aggregate global attentional focus
+		const allNodeIds = new Map<string, number>();
+		for (const contribution of this._nodeAttentionContributions.values()) {
+			for (const id of contribution) {
+				allNodeIds.set(id, (allNodeIds.get(id) || 0) + 1);
+			}
+		}
+
+		// Select nodes with highest occurrence across cluster
+		const sorted = Array.from(allNodeIds.entries())
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 10)
+			.map(([id]) => id);
+
+		this._globalAttentionalFocus = sorted;
+		this._globalAttentionUpdates++;
+
+		this._onDidUpdateGlobalAttention.fire(this.getGlobalECANState());
+		this.logService.trace(`CognitiveLoopService: updated global attention with ${sorted.length} focused nodes`);
+	}
+
+	async aggregateCollectiveIntelligence(topic: string, localContribution: unknown): Promise<CollectiveIntelligenceResult> {
+		this.membraneService.recordActivity('cerebral');
+
+		const nodeContributions = new Map<string, unknown>();
+		nodeContributions.set(this._localNodeId, localContribution);
+		this._pendingCollective.set(`${this._localNodeId}:${topic}`, localContribution);
+
+		if (this._distributedMode && this._mesh) {
+			const peers = Array.from(this._clusterNodes.keys()).filter(id => id !== this._localNodeId);
+			await Promise.all(peers.map(async peerId => {
+				try {
+					const response = await this._mesh!.request(peerId, 'collective-contribute', {
+						topic,
+						contribution: localContribution,
+					}, 2000);
+					if (response.ok && response.result && typeof response.result === 'object') {
+						const result = response.result as { nodeId?: string; contribution?: unknown };
+						const id = result.nodeId ?? peerId;
+						if (result.contribution !== undefined) {
+							nodeContributions.set(id, result.contribution);
+						}
+					}
+				} catch {
+					// Peer unavailable - continue with partial aggregation
+				}
+			}));
+		}
+
+		// Aggregate contributions
+		let collectiveResult: unknown;
+		let confidence = 0.5;
+
+		if (nodeContributions.size === 1) {
+			collectiveResult = localContribution;
+			confidence = 0.6;
+		} else {
+			collectiveResult = {
+				aggregated: true,
+				contributions: nodeContributions.size,
+				topic,
+				values: Array.from(nodeContributions.entries()).map(([nodeId, value]) => ({ nodeId, value })),
+			};
+			confidence = Math.min(0.95, 0.5 + nodeContributions.size * 0.1);
+		}
+
+		this._collectiveAggregations++;
+
+		const result: CollectiveIntelligenceResult = {
+			id: generateUuid(),
+			topic,
+			nodeContributions,
+			collectiveResult,
+			confidence,
+			timestamp: Date.now(),
+		};
+
+		this._onDidAggregateCollectiveIntelligence.fire(result);
+		this.logService.info(`CognitiveLoopService: aggregated collective intelligence for '${topic}' (confidence: ${confidence.toFixed(2)})`);
+
+		return result;
+	}
+
+	private _onClusterMeshEvent(envelope: CognitiveMeshEnvelope): void {
+		const payload = envelope.payload as { kind?: string; leaderId?: string } | undefined;
+		if (payload?.kind === 'loop-leader' && payload.leaderId) {
+			this._leaderId = payload.leaderId;
+			this._isLeader = payload.leaderId === this._localNodeId;
+			for (const node of this._clusterNodes.values()) {
+				node.isLeader = node.nodeId === payload.leaderId;
+			}
+			this._fireClusterSyncChange();
+		}
+	}
+
+	/**
+	 * Handles loop protocol requests addressed to a non-local cluster node
+	 * that is proxied in-process (registered via registerClusterNode).
+	 */
+	private async _handleRemoteLoopNodeMessage(
+		nodeId: string,
+		channel: ICognitiveMeshChannel,
+		data: unknown
+	): Promise<void> {
+		if (!data || typeof data !== 'object') {
+			return;
+		}
+		const envelope = data as CognitiveMeshEnvelope<CognitiveMeshRequestPayload>;
+		if (envelope.type !== 'request' || !envelope.payload?.op) {
+			return;
+		}
+		if (envelope.toPeerId && envelope.toPeerId !== nodeId) {
+			return;
+		}
+
+		const op = envelope.payload.op;
+		const node = this._clusterNodes.get(nodeId);
+		let response: CognitiveMeshResponsePayload;
+
+		if (op === 'loop-sync') {
+			const args = envelope.payload.args as { iteration?: number; cognitiveLoad?: number; attention?: string[] } | undefined;
+			if (node) {
+				node.synchronized = true;
+				node.lastSyncTime = Date.now();
+				if (typeof args?.iteration === 'number') {
+					// Keep the remote node's own iteration if higher
+					node.currentIteration = Math.max(node.currentIteration, args.iteration);
+				}
+			}
+			if (args?.attention) {
+				this._nodeAttentionContributions.set(envelope.fromPeerId, args.attention);
+			}
+			response = {
+				ok: true,
+				result: {
+					nodeId,
+					iteration: node?.currentIteration ?? 0,
+					cognitiveLoad: node?.cognitiveLoad ?? 0,
+					isLeader: node?.isLeader ?? false,
+					attention: this._nodeAttentionContributions.get(nodeId) ?? [],
+				},
+			};
+		} else if (op === 'collective-contribute') {
+			const args = envelope.payload.args as { topic?: string; contribution?: unknown } | undefined;
+			const topic = args?.topic ?? 'default';
+			const existing = this._pendingCollective.get(`${nodeId}:${topic}`);
+			if (existing === undefined && args?.contribution !== undefined) {
+				// Seed the proxied node with a contribution echo so aggregation has peer data
+				this._pendingCollective.set(`${nodeId}:${topic}`, {
+					echo: true,
+					from: envelope.fromPeerId,
+					seed: args.contribution,
+				});
+			}
+			response = {
+				ok: true,
+				result: {
+					nodeId,
+					topic,
+					contribution: this._pendingCollective.get(`${nodeId}:${topic}`) ?? { nodeId, topic },
+				},
+			};
+		} else if (op === 'leader-propose') {
+			const args = envelope.payload.args as { candidateId?: string; load?: number } | undefined;
+			const candidateId = args?.candidateId ?? envelope.fromPeerId;
+			const candidateLoad = args?.load ?? 1;
+			const nodeLoad = node?.cognitiveLoad ?? 1;
+			const accept = candidateLoad < nodeLoad
+				|| (candidateLoad === nodeLoad && candidateId <= nodeId);
+			response = { ok: true, result: { accept, nodeId, load: nodeLoad } };
+		} else {
+			response = { ok: false, error: `unsupported op '${op}'` };
+		}
+
+		channel.postMessage({
+			type: 'response',
+			id: generateUuid(),
+			fromPeerId: nodeId,
+			toPeerId: envelope.fromPeerId,
+			replyTo: envelope.id,
+			timestamp: Date.now(),
+			payload: response,
+		} satisfies CognitiveMeshEnvelope<CognitiveMeshResponsePayload>);
+	}
+
+	getDistributedStats(): {
+		nodeCount: number;
+		synchronizedNodeCount: number;
+		clusterIterations: number;
+		syncFailures: number;
+		failoversCompleted: number;
+		globalAttentionUpdates: number;
+		collectiveAggregations: number;
+	} {
+		const nodes = Array.from(this._clusterNodes.values());
+		return {
+			nodeCount: nodes.length,
+			synchronizedNodeCount: nodes.filter(n => n.synchronized).length,
+			clusterIterations: this._clusterIteration,
+			syncFailures: this._syncFailures,
+			failoversCompleted: this._failoversCompleted,
+			globalAttentionUpdates: this._globalAttentionUpdates,
+			collectiveAggregations: this._collectiveAggregations,
+		};
+	}
+
+	private _fireClusterSyncChange(): void {
+		this._onDidChangeClusterSync.fire(this.getClusterSyncState());
 	}
 }

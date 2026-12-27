@@ -173,20 +173,33 @@ jobs:
       - name: Build Windows x64 Archive
         run: yarn gulp vscode-win32-x64-min
 
+      # compiled-artifacts only contain out-build; unit tests must use --build
       - name: Run Unit Tests
         if: ${{ github.event.inputs.skip_tests != 'true' }}
-        run: .\scripts\test.bat
+        timeout-minutes: 45
+        run: .\scripts\test.bat --build
 
+      # upload-artifact@v4 rejects paths containing '..'; keep archives under github.workspace
       - name: Create Windows x64 ZIP
+        shell: pwsh
         run: |
-          cd ..
-          7z a -tzip azuredatastudio-win32-x64-${{ needs.compile.outputs.version }}.zip azuredatastudio-win32-x64
+          $version = "${{ needs.compile.outputs.version }}"
+          $src = Join-Path (Split-Path "${{ github.workspace }}" -Parent) "azuredatastudio-win32-x64"
+          $outDir = Join-Path "${{ github.workspace }}" ".build/release"
+          $zip = Join-Path $outDir "azuredatastudio-win32-x64-$version.zip"
+          if (-not (Test-Path $src)) { throw "Build output not found: $src" }
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & 7z a -tzip $zip $src
+          if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path $zip)) { throw "ZIP was not created: $zip" }
+          Write-Host "Created $zip"
 
       - name: Upload Windows x64 ZIP
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-win32-x64
-          path: ../azuredatastudio-win32-x64-${{ needs.compile.outputs.version }}.zip
+          path: .build/release/azuredatastudio-win32-x64-${{ needs.compile.outputs.version }}.zip
+          if-no-files-found: error
           retention-days: 30
 
   windows-arm64:
@@ -246,16 +259,27 @@ jobs:
       - name: Build Windows ARM64 Archive
         run: yarn gulp vscode-win32-arm64-min
 
+      # upload-artifact@v4 rejects paths containing '..'; keep archives under github.workspace
       - name: Create Windows ARM64 ZIP
+        shell: pwsh
         run: |
-          cd ..
-          7z a -tzip azuredatastudio-win32-arm64-${{ needs.compile.outputs.version }}.zip azuredatastudio-win32-arm64
+          $version = "${{ needs.compile.outputs.version }}"
+          $src = Join-Path (Split-Path "${{ github.workspace }}" -Parent) "azuredatastudio-win32-arm64"
+          $outDir = Join-Path "${{ github.workspace }}" ".build/release"
+          $zip = Join-Path $outDir "azuredatastudio-win32-arm64-$version.zip"
+          if (-not (Test-Path $src)) { throw "Build output not found: $src" }
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & 7z a -tzip $zip $src
+          if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path $zip)) { throw "ZIP was not created: $zip" }
+          Write-Host "Created $zip"
 
       - name: Upload Windows ARM64 ZIP
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-win32-arm64
-          path: ../azuredatastudio-win32-arm64-${{ needs.compile.outputs.version }}.zip
+          path: .build/release/azuredatastudio-win32-arm64-${{ needs.compile.outputs.version }}.zip
+          if-no-files-found: error
           retention-days: 30
 
   # ============================================================
@@ -322,42 +346,55 @@ jobs:
       - name: Build Linux x64 Archive
         run: yarn gulp vscode-linux-x64-min
 
+      # compiled-artifacts only contain out-build; unit tests must use --build
       - name: Run Unit Tests
         if: ${{ github.event.inputs.skip_tests != 'true' }}
+        timeout-minutes: 45
         run: |
           sudo cp build/azure-pipelines/linux/xvfb.init /etc/init.d/xvfb
           sudo chmod +x /etc/init.d/xvfb
           sudo update-rc.d xvfb defaults
           sudo service xvfb start
-          DISPLAY=:10 ./scripts/test.sh
+          DISPLAY=:10 ./scripts/test.sh --build
 
       - name: Create Linux x64 tarball
         run: |
-          cd ..
-          tar -czf azuredatastudio-linux-x64-${{ needs.compile.outputs.version }}.tar.gz azuredatastudio-linux-x64
-
-      - name: Build DEB Package
-        run: |
-          yarn gulp vscode-linux-x64-prepare-deb
-          yarn gulp vscode-linux-x64-build-deb
-
-      - name: Build RPM Package
-        run: |
-          yarn gulp vscode-linux-x64-prepare-rpm
-          yarn gulp vscode-linux-x64-build-rpm
+          version="${{ needs.compile.outputs.version }}"
+          src="${{ github.workspace }}/../azuredatastudio-linux-x64"
+          out_dir="${{ github.workspace }}/.build/release"
+          tar_path="${out_dir}/azuredatastudio-linux-x64-${version}.tar.gz"
+          test -d "$src" || { echo "Build output not found: $src"; exit 1; }
+          mkdir -p "$out_dir"
+          tar -czf "$tar_path" -C "$(dirname "$src")" "$(basename "$src")"
+          test -f "$tar_path" || { echo "Tarball was not created: $tar_path"; exit 1; }
 
       - name: Upload Linux x64 tarball
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-linux-x64-tar
-          path: ../azuredatastudio-linux-x64-${{ needs.compile.outputs.version }}.tar.gz
+          path: .build/release/azuredatastudio-linux-x64-${{ needs.compile.outputs.version }}.tar.gz
+          if-no-files-found: error
           retention-days: 30
+
+      # DEB/RPM need Microsoft electron sysroots that may be unavailable; keep tarball as primary artifact
+      - name: Build DEB Package
+        continue-on-error: true
+        run: |
+          yarn gulp vscode-linux-x64-prepare-deb
+          yarn gulp vscode-linux-x64-build-deb
+
+      - name: Build RPM Package
+        continue-on-error: true
+        run: |
+          yarn gulp vscode-linux-x64-prepare-rpm
+          yarn gulp vscode-linux-x64-build-rpm
 
       - name: Upload Linux x64 DEB
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-linux-x64-deb
           path: .build/linux/deb/amd64/deb/*.deb
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Upload Linux x64 RPM
@@ -365,6 +402,7 @@ jobs:
         with:
           name: azuredatastudio-linux-x64-rpm
           path: .build/linux/rpm/x86_64/*.rpm
+          if-no-files-found: warn
           retention-days: 30
 
   linux-arm64:
@@ -431,31 +469,42 @@ jobs:
 
       - name: Create Linux ARM64 tarball
         run: |
-          cd ..
-          tar -czf azuredatastudio-linux-arm64-${{ needs.compile.outputs.version }}.tar.gz azuredatastudio-linux-arm64
-
-      - name: Build DEB Package
-        run: |
-          yarn gulp vscode-linux-arm64-prepare-deb
-          yarn gulp vscode-linux-arm64-build-deb
-
-      - name: Build RPM Package
-        run: |
-          yarn gulp vscode-linux-arm64-prepare-rpm
-          yarn gulp vscode-linux-arm64-build-rpm
+          version="${{ needs.compile.outputs.version }}"
+          src="${{ github.workspace }}/../azuredatastudio-linux-arm64"
+          out_dir="${{ github.workspace }}/.build/release"
+          tar_path="${out_dir}/azuredatastudio-linux-arm64-${version}.tar.gz"
+          test -d "$src" || { echo "Build output not found: $src"; exit 1; }
+          mkdir -p "$out_dir"
+          tar -czf "$tar_path" -C "$(dirname "$src")" "$(basename "$src")"
+          test -f "$tar_path" || { echo "Tarball was not created: $tar_path"; exit 1; }
 
       - name: Upload Linux ARM64 tarball
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-linux-arm64-tar
-          path: ../azuredatastudio-linux-arm64-${{ needs.compile.outputs.version }}.tar.gz
+          path: .build/release/azuredatastudio-linux-arm64-${{ needs.compile.outputs.version }}.tar.gz
+          if-no-files-found: error
           retention-days: 30
+
+      # DEB/RPM need Microsoft electron sysroots that may be unavailable; keep tarball as primary artifact
+      - name: Build DEB Package
+        continue-on-error: true
+        run: |
+          yarn gulp vscode-linux-arm64-prepare-deb
+          yarn gulp vscode-linux-arm64-build-deb
+
+      - name: Build RPM Package
+        continue-on-error: true
+        run: |
+          yarn gulp vscode-linux-arm64-prepare-rpm
+          yarn gulp vscode-linux-arm64-build-rpm
 
       - name: Upload Linux ARM64 DEB
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-linux-arm64-deb
           path: .build/linux/deb/arm64/deb/*.deb
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Upload Linux ARM64 RPM
@@ -463,6 +512,7 @@ jobs:
         with:
           name: azuredatastudio-linux-arm64-rpm
           path: .build/linux/rpm/aarch64/*.rpm
+          if-no-files-found: warn
           retention-days: 30
 
   # ============================================================
@@ -508,14 +558,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: "**/node_modules"
-          key: ${{ runner.os }}-release-nodeModules-${{ steps.nodeModulesCacheKey.outputs.value }}
-          restore-keys: ${{ runner.os }}-release-nodeModules-
+          key: ${{ runner.os }}-x64-release-nodeModules-${{ steps.nodeModulesCacheKey.outputs.value }}
+          restore-keys: ${{ runner.os }}-x64-release-nodeModules-
 
       - name: Install dependencies
         if: steps.cacheNodeModules.outputs.cache-hit != 'true'
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          npm_config_arch: x64
+          npm_config_target_arch: x64
         run: yarn --frozen-lockfile --network-timeout 180000
 
       - name: Download Electron
@@ -524,24 +576,36 @@ jobs:
       - name: Build macOS x64 Archive
         run: yarn gulp vscode-darwin-x64-min
 
+      # compiled-artifacts only contain out-build; unit tests must use --build
       - name: Run Unit Tests
         if: ${{ github.event.inputs.skip_tests != 'true' }}
+        timeout-minutes: 45
         run: |
           security create-keychain -p pwd $RUNNER_TEMP/buildagent.keychain
           security default-keychain -s $RUNNER_TEMP/buildagent.keychain
           security unlock-keychain -p pwd $RUNNER_TEMP/buildagent.keychain
-          DISPLAY=:10 ./scripts/test.sh
+          DISPLAY=:10 ./scripts/test.sh --build
 
+      # electron productAppName is product.nameLong → ".app" lives inside azuredatastudio-darwin-x64/
       - name: Create macOS x64 ZIP
         run: |
-          cd ..
-          zip -r -y azuredatastudio-darwin-x64-${{ needs.compile.outputs.version }}.zip "Azure Data Studio.app"
+          version="${{ needs.compile.outputs.version }}"
+          src_dir="${{ github.workspace }}/../azuredatastudio-darwin-x64"
+          out_dir="${{ github.workspace }}/.build/release"
+          zip_path="${out_dir}/azuredatastudio-darwin-x64-${version}.zip"
+          test -d "$src_dir" || { echo "Build output not found: $src_dir"; ls -la "$(dirname "$src_dir")"; exit 1; }
+          app_name=$(find "$src_dir" -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$app_name" || { echo "No .app bundle in $src_dir"; ls -la "$src_dir"; exit 1; }
+          mkdir -p "$out_dir"
+          (cd "$src_dir" && zip -r -y "$zip_path" "$(basename "$app_name")")
+          test -f "$zip_path" || { echo "ZIP was not created: $zip_path"; exit 1; }
 
       - name: Upload macOS x64 ZIP
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-darwin-x64
-          path: ../azuredatastudio-darwin-x64-${{ needs.compile.outputs.version }}.zip
+          path: .build/release/azuredatastudio-darwin-x64-${{ needs.compile.outputs.version }}.zip
+          if-no-files-found: error
           retention-days: 30
 
   darwin-arm64:
@@ -601,16 +665,26 @@ jobs:
       - name: Build macOS ARM64 Archive
         run: yarn gulp vscode-darwin-arm64-min
 
+      # electron productAppName is product.nameLong → ".app" lives inside azuredatastudio-darwin-arm64/
       - name: Create macOS ARM64 ZIP
         run: |
-          cd ..
-          zip -r -y azuredatastudio-darwin-arm64-${{ needs.compile.outputs.version }}.zip "Azure Data Studio.app"
+          version="${{ needs.compile.outputs.version }}"
+          src_dir="${{ github.workspace }}/../azuredatastudio-darwin-arm64"
+          out_dir="${{ github.workspace }}/.build/release"
+          zip_path="${out_dir}/azuredatastudio-darwin-arm64-${version}.zip"
+          test -d "$src_dir" || { echo "Build output not found: $src_dir"; ls -la "$(dirname "$src_dir")"; exit 1; }
+          app_name=$(find "$src_dir" -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$app_name" || { echo "No .app bundle in $src_dir"; ls -la "$src_dir"; exit 1; }
+          mkdir -p "$out_dir"
+          (cd "$src_dir" && zip -r -y "$zip_path" "$(basename "$app_name")")
+          test -f "$zip_path" || { echo "ZIP was not created: $zip_path"; exit 1; }
 
       - name: Upload macOS ARM64 ZIP
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-darwin-arm64
-          path: ../azuredatastudio-darwin-arm64-${{ needs.compile.outputs.version }}.zip
+          path: .build/release/azuredatastudio-darwin-arm64-${{ needs.compile.outputs.version }}.zip
+          if-no-files-found: error
           retention-days: 30
 
   darwin-universal:
@@ -677,14 +751,23 @@ jobs:
 
       - name: Create macOS Universal ZIP
         run: |
-          cd .build/darwin-universal
-          zip -r -y ../../azuredatastudio-darwin-universal-${{ needs.compile.outputs.version }}.zip "Azure Data Studio.app"
+          version="${{ needs.compile.outputs.version }}"
+          src_dir="${{ github.workspace }}/.build/darwin-universal"
+          out_dir="${{ github.workspace }}/.build/release"
+          zip_path="${out_dir}/azuredatastudio-darwin-universal-${version}.zip"
+          test -d "$src_dir" || { echo "Universal build output not found: $src_dir"; exit 1; }
+          app_name=$(find "$src_dir" -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$app_name" || { echo "No .app bundle in $src_dir"; ls -la "$src_dir"; exit 1; }
+          mkdir -p "$out_dir"
+          (cd "$src_dir" && zip -r -y "$zip_path" "$(basename "$app_name")")
+          test -f "$zip_path" || { echo "ZIP was not created: $zip_path"; exit 1; }
 
       - name: Upload macOS Universal ZIP
         uses: actions/upload-artifact@v4
         with:
           name: azuredatastudio-darwin-universal
-          path: azuredatastudio-darwin-universal-${{ needs.compile.outputs.version }}.zip
+          path: .build/release/azuredatastudio-darwin-universal-${{ needs.compile.outputs.version }}.zip
+          if-no-files-found: error
           retention-days: 30
 
   # ============================================================
@@ -748,7 +831,8 @@ jobs:
     name: CLI Windows
     needs: compile
     runs-on: windows-2022
-    timeout-minutes: 30
+    # OpenSSL via vcpkg is built from source (~8+ min) before cargo build.
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -757,12 +841,104 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # OpenSSL must use the same CRT linkage as Rust. Release builds set
+      # RUSTFLAGS=+crt-static (/MT, libcmt), so install the fully-static vcpkg
+      # triplet x64-windows-static — NOT x64-windows-static-md (/MD). Mixing
+      # static-md OpenSSL with +crt-static causes LNK2019 on __imp_* CRT
+      # symbols (fwrite, time64, etc.). Local dev without +crt-static can still
+      # use static-md per cli/CONTRIBUTING.md.
+      # Set env in this step AND the build step: GITHUB_ENV alone has failed
+      # to propagate OPENSSL_* to cargo on some runner images.
+      - name: Install OpenSSL for Rust dependencies
+        id: openssl
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if ([string]::IsNullOrEmpty($vcpkgRoot)) {
+            $vcpkgRoot = "C:\vcpkg"
+          }
+          $vcpkgExe = Join-Path $vcpkgRoot "vcpkg.exe"
+          if (-not (Test-Path $vcpkgExe)) {
+            throw "vcpkg.exe not found at $vcpkgExe (VCPKG_INSTALLATION_ROOT='$env:VCPKG_INSTALLATION_ROOT')"
+          }
+
+          # Fully static libs + static CRT (/MT) to match RUSTFLAGS=+crt-static
+          $triplet = "x64-windows-static"
+          & $vcpkgExe install "openssl:$triplet"
+          if ($LASTEXITCODE -ne 0) {
+            throw "vcpkg install openssl:$triplet failed with exit code $LASTEXITCODE"
+          }
+
+          $opensslRoot = Join-Path $vcpkgRoot "installed\$triplet"
+          $opensslLibDir = Join-Path $opensslRoot "lib"
+          $opensslIncludeDir = Join-Path $opensslRoot "include"
+          if (-not (Test-Path $opensslLibDir)) {
+            throw "OpenSSL lib directory missing after vcpkg install: $opensslLibDir"
+          }
+          if (-not (Test-Path $opensslIncludeDir)) {
+            throw "OpenSSL include directory missing after vcpkg install: $opensslIncludeDir"
+          }
+          # Confirm static libs cargo/openssl-sys expects are present
+          $libSsl = @(Get-ChildItem -Path $opensslLibDir -Filter "libssl*.lib" -ErrorAction SilentlyContinue)
+          $libCrypto = @(Get-ChildItem -Path $opensslLibDir -Filter "libcrypto*.lib" -ErrorAction SilentlyContinue)
+          if ($libSsl.Count -eq 0 -or $libCrypto.Count -eq 0) {
+            Write-Host "OpenSSL lib directory contents:"
+            Get-ChildItem $opensslLibDir | ForEach-Object { Write-Host "  $($_.Name)" }
+            throw "OpenSSL static libraries (libssl/libcrypto) not found in $opensslLibDir"
+          }
+
+          # BOM-safe env writes for subsequent steps
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=$vcpkgRoot"
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKGRS_TRIPLET=$triplet"
+          Add-Content -Path $env:GITHUB_ENV -Value "OPENSSL_DIR=$opensslRoot"
+          Add-Content -Path $env:GITHUB_ENV -Value "OPENSSL_LIB_DIR=$opensslLibDir"
+          Add-Content -Path $env:GITHUB_ENV -Value "OPENSSL_INCLUDE_DIR=$opensslIncludeDir"
+          Add-Content -Path $env:GITHUB_ENV -Value "OPENSSL_STATIC=1"
+
+          # Also expose via step outputs so Build CLI can set env: directly
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "vcpkg_root=$vcpkgRoot"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "triplet=$triplet"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "openssl_dir=$opensslRoot"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "openssl_lib_dir=$opensslLibDir"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "openssl_include_dir=$opensslIncludeDir"
+          Write-Host "Configured OpenSSL for Rust (static CRT): OPENSSL_DIR=$opensslRoot OPENSSL_LIB_DIR=$opensslLibDir triplet=$triplet"
+
       - name: Build CLI
         working-directory: cli
+        shell: pwsh
+        env:
+          VCPKG_ROOT: ${{ steps.openssl.outputs.vcpkg_root }}
+          VCPKGRS_TRIPLET: ${{ steps.openssl.outputs.triplet }}
+          OPENSSL_DIR: ${{ steps.openssl.outputs.openssl_dir }}
+          OPENSSL_LIB_DIR: ${{ steps.openssl.outputs.openssl_lib_dir }}
+          OPENSSL_INCLUDE_DIR: ${{ steps.openssl.outputs.openssl_include_dir }}
+          OPENSSL_STATIC: "1"
+          # Static CRT (/MT) — must match x64-windows-static OpenSSL above.
+          # Do not pair +crt-static with x64-windows-static-md (/MD).
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "OPENSSL_DIR=$env:OPENSSL_DIR"
+          Write-Host "OPENSSL_LIB_DIR=$env:OPENSSL_LIB_DIR"
+          Write-Host "OPENSSL_INCLUDE_DIR=$env:OPENSSL_INCLUDE_DIR"
+          Write-Host "VCPKG_ROOT=$env:VCPKG_ROOT"
+          Write-Host "VCPKGRS_TRIPLET=$env:VCPKGRS_TRIPLET"
+          Write-Host "OPENSSL_STATIC=$env:OPENSSL_STATIC"
+          Write-Host "RUSTFLAGS=$env:RUSTFLAGS"
+          if ([string]::IsNullOrEmpty($env:OPENSSL_LIB_DIR) -or -not (Test-Path $env:OPENSSL_LIB_DIR)) {
+            throw "OPENSSL_LIB_DIR is not set or missing: '$env:OPENSSL_LIB_DIR'"
+          }
           cargo build --release
-          mkdir -Force ../dist
-          cp target/release/code.exe ../dist/azuredatastudio-cli-win32-x64.exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --release failed with exit code $LASTEXITCODE"
+          }
+          $cliExe = "target/release/code.exe"
+          if (-not (Test-Path $cliExe)) {
+            throw "CLI binary was not produced at $cliExe"
+          }
+          New-Item -ItemType Directory -Force -Path ../dist | Out-Null
+          Copy-Item $cliExe ../dist/azuredatastudio-cli-win32-x64.exe -Force
 
       - name: Upload CLI
         uses: actions/upload-artifact@v4

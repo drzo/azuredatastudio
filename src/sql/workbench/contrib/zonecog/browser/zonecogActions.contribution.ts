@@ -40,6 +40,7 @@ import { ICognitiveAnalyticsService } from 'sql/workbench/services/zonecog/commo
 import { IFederatedQueryService } from 'sql/workbench/services/zonecog/common/federatedQuery';
 import { IHypergraphSemanticSearchService } from 'sql/workbench/services/zonecog/common/hypergraphSemanticSearch';
 import { ICollaborativeReasoningService, CollaborativePhaseEvent } from 'sql/workbench/services/zonecog/common/collaborativeReasoning';
+import { ICollaborationBackendService, CollaborationRole } from 'sql/workbench/services/zonecog/common/collaborationBackend';
 import { IAtomSpaceTransportService } from 'sql/workbench/services/zonecog/common/atomSpaceTransport';
 import { IAutognosisService } from 'sql/workbench/services/zonecog/common/autognosis';
 
@@ -1057,10 +1058,13 @@ class ZoneCogPersistenceStatsAction extends Action2 {
 			const sizeKb = (stats.estimatedBytes / 1024).toFixed(1);
 
 			notificationService.info(localize('zonecog.persistenceStatsMsg',
-				'Hypergraph Persistence (IndexedDB):\nDB ready: {0}\nStored nodes: {1}\nStored links: {2}\nSnapshots: {3}\nEst. size: {4} KB\nLast save: {5}\nLast load: {6}\nAuto-save: {7}',
+				'Hypergraph Persistence ({0}):\nDB ready: {1}\nHot nodes: {2}\nHot links: {3}\nWarm nodes: {4}\nCold nodes: {5}\nSnapshots: {6}\nEst. size: {7} KB\nLast save: {8}\nLast load: {9}\nAuto-save: {10}',
+				stats.backend,
 				stats.databaseReady ? 'Yes' : 'No',
 				stats.storedNodeCount,
 				stats.storedLinkCount,
+				stats.warmNodeCount,
+				stats.archivedNodeCount,
 				stats.snapshotCount,
 				sizeKb,
 				lastSave,
@@ -1070,6 +1074,376 @@ class ZoneCogPersistenceStatsAction extends Action2 {
 		} catch (err) {
 			notificationService.error(localize('zonecog.persistenceStatsError',
 				'Failed to get persistence stats: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to archive low-salience nodes out of the live hypergraph into
+ * cold-tier IndexedDB storage.
+ */
+class ZoneCogPersistenceArchiveAction extends Action2 {
+
+	static ID = 'zonecog.persistenceArchive';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceArchiveAction.ID,
+			title: { value: localize('zonecog.persistenceArchive', 'Archive Low-Salience Nodes'), original: 'Archive Low-Salience Nodes' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.archive,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+
+		try {
+			const result = await persistenceService.archiveLowSalienceNodes();
+			notificationService.info(localize('zonecog.persistenceArchived',
+				'Archived {0} node(s) and {1} link(s) to cold storage.',
+				result.archivedNodeCount,
+				result.archivedLinkCount
+			));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceArchiveError',
+				'Failed to archive low-salience nodes: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to lazily restore a single archived node back into the live hypergraph.
+ */
+class ZoneCogPersistenceRestoreArchivedAction extends Action2 {
+
+	static ID = 'zonecog.persistenceRestoreArchived';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceRestoreArchivedAction.ID,
+			title: { value: localize('zonecog.persistenceRestoreArchived', 'Restore Archived Node'), original: 'Restore Archived Node' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.desktopDownload,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+		const quickInputService = accessor.get(IQuickInputService);
+
+		try {
+			const archived = await persistenceService.listArchivedNodes();
+			if (archived.length === 0) {
+				notificationService.info(localize('zonecog.persistenceNoArchivedNodes', 'No nodes are currently archived.'));
+				return;
+			}
+
+			const pick = await quickInputService.pick(
+				archived.map(n => ({ label: n.id, description: `${n.node_type} · salience ${n.salience_score.toFixed(3)}`, detail: n.content })),
+				{ placeHolder: localize('zonecog.persistenceRestoreArchivedPick', 'Select an archived node to restore') }
+			);
+			if (!pick) { return; }
+
+			const restored = await persistenceService.restoreArchivedNode(pick.label);
+			if (!restored) {
+				notificationService.info(localize('zonecog.persistenceRestoreArchivedNotFound', 'Node "{0}" is no longer archived.', pick.label));
+				return;
+			}
+			notificationService.info(localize('zonecog.persistenceRestoredArchived',
+				'Restored node "{0}" to the live hypergraph.', restored.id));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceRestoreArchivedError',
+				'Failed to restore archived node: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to export a full or incremental hypergraph backup to the clipboard.
+ */
+class ZoneCogExportBackupAction extends Action2 {
+
+	static ID = 'zonecog.persistenceExportBackup';
+	constructor() {
+		super({
+			id: ZoneCogExportBackupAction.ID,
+			title: { value: localize('zonecog.persistenceExportBackup', 'Export Hypergraph Backup'), original: 'Export Hypergraph Backup' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.exportIcon,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+		const clipboardService = accessor.get(IClipboardService);
+		const quickInputService = accessor.get(IQuickInputService);
+
+		try {
+			const stats = await persistenceService.getStats();
+			const canIncremental = stats.lastBackupTime > 0;
+			let sinceTimestamp: number | undefined;
+
+			if (canIncremental) {
+				const pick = await quickInputService.pick(
+					[
+						{ label: localize('zonecog.backupFull', 'Full backup'), id: 'full' },
+						{ label: localize('zonecog.backupIncremental', 'Incremental backup (since last backup)'), id: 'incremental' },
+					],
+					{ placeHolder: localize('zonecog.backupPick', 'Select backup type') }
+				);
+				if (!pick) { return; }
+				sinceTimestamp = pick.id === 'incremental' ? stats.lastBackupTime : undefined;
+			}
+
+			const backup = await persistenceService.createBackup(sinceTimestamp);
+			await clipboardService.writeText(JSON.stringify(backup));
+			notificationService.info(localize('zonecog.persistenceExportBackupDone',
+				'{0} backup with {1} node(s) and {2} link(s) copied to clipboard.',
+				backup.full ? 'Full' : 'Incremental', backup.nodes.length, backup.links.length));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceExportBackupError',
+				'Failed to export backup: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to import a hypergraph backup from the clipboard, upserting its
+ * nodes/links into the live hypergraph and hot IndexedDB tier.
+ */
+class ZoneCogImportBackupAction extends Action2 {
+
+	static ID = 'zonecog.persistenceImportBackup';
+	constructor() {
+		super({
+			id: ZoneCogImportBackupAction.ID,
+			title: { value: localize('zonecog.persistenceImportBackup', 'Import Hypergraph Backup'), original: 'Import Hypergraph Backup' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.desktopDownload,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+		const clipboardService = accessor.get(IClipboardService);
+
+		try {
+			const result = await persistenceService.importBackupJson(await clipboardService.readText());
+			notificationService.info(localize('zonecog.persistenceImportBackupDone',
+				'Imported backup: {0} node(s), {1} link(s) upserted.', result.nodesUpserted, result.linksUpserted));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceImportBackupError',
+				'Failed to import backup: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to switch the durable hypergraph persistence backend
+ * (IndexedDB / RocksDB / AtomSpace).
+ */
+class ZoneCogPersistenceSelectBackendAction extends Action2 {
+
+	static ID = 'zonecog.persistenceSelectBackend';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceSelectBackendAction.ID,
+			title: { value: localize('zonecog.persistenceSelectBackend', 'Select Hypergraph Persistence Backend'), original: 'Select Hypergraph Persistence Backend' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.server,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+		const quickInputService = accessor.get(IQuickInputService);
+
+		try {
+			const current = persistenceService.getBackend();
+			const pick = await quickInputService.pick(
+				persistenceService.getAvailableBackends().map(kind => ({
+					label: kind,
+					description: kind === current ? localize('zonecog.backendCurrent', 'current') : undefined,
+					id: kind,
+				})),
+				{ placeHolder: localize('zonecog.backendPick', 'Select persistence backend') }
+			);
+			if (!pick) { return; }
+			await persistenceService.setBackend(pick.id as 'indexeddb' | 'rocksdb' | 'atomspace');
+			notificationService.info(localize('zonecog.backendSwitched',
+				'Hypergraph persistence backend switched to {0}.', pick.id));
+		} catch (err) {
+			notificationService.error(localize('zonecog.backendSwitchError',
+				'Failed to switch persistence backend: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to demote mid-salience nodes into the warm tier.
+ */
+class ZoneCogPersistenceDemoteWarmAction extends Action2 {
+
+	static ID = 'zonecog.persistenceDemoteWarm';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceDemoteWarmAction.ID,
+			title: { value: localize('zonecog.persistenceDemoteWarm', 'Demote Nodes to Warm Tier'), original: 'Demote Nodes to Warm Tier' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.arrowDown,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+
+		try {
+			const result = await persistenceService.demoteToWarmTier();
+			notificationService.info(localize('zonecog.persistenceDemotedWarm',
+				'Demoted {0} node(s) and {1} link(s) to the warm tier.',
+				result.archivedNodeCount, result.archivedLinkCount));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceDemoteWarmError',
+				'Failed to demote nodes to warm tier: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to lazily restore a warm-tier node into the live hypergraph.
+ */
+class ZoneCogPersistenceRestoreWarmAction extends Action2 {
+
+	static ID = 'zonecog.persistenceRestoreWarm';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceRestoreWarmAction.ID,
+			title: { value: localize('zonecog.persistenceRestoreWarm', 'Restore Warm-Tier Node'), original: 'Restore Warm-Tier Node' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.arrowUp,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+		const quickInputService = accessor.get(IQuickInputService);
+
+		try {
+			const warm = await persistenceService.listWarmNodes();
+			if (warm.length === 0) {
+				notificationService.info(localize('zonecog.persistenceNoWarmNodes', 'No nodes are currently in the warm tier.'));
+				return;
+			}
+			const pick = await quickInputService.pick(
+				warm.map(n => ({ label: n.id, description: `${n.node_type} · salience ${n.salience_score.toFixed(3)}`, detail: n.content })),
+				{ placeHolder: localize('zonecog.persistenceRestoreWarmPick', 'Select a warm-tier node to restore') }
+			);
+			if (!pick) { return; }
+			const restored = await persistenceService.restoreWarmNode(pick.label);
+			if (!restored) {
+				notificationService.info(localize('zonecog.persistenceRestoreWarmNotFound', 'Node "{0}" is no longer in the warm tier.', pick.label));
+				return;
+			}
+			notificationService.info(localize('zonecog.persistenceRestoredWarm',
+				'Restored warm-tier node "{0}" to the live hypergraph.', restored.id));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceRestoreWarmError',
+				'Failed to restore warm-tier node: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to force RocksDB compaction (no-op on other backends).
+ */
+class ZoneCogPersistenceCompactAction extends Action2 {
+
+	static ID = 'zonecog.persistenceCompact';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceCompactAction.ID,
+			title: { value: localize('zonecog.persistenceCompact', 'Compact Hypergraph Storage'), original: 'Compact Hypergraph Storage' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.fold,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+
+		try {
+			await persistenceService.compactStorage();
+			notificationService.info(localize('zonecog.persistenceCompacted',
+				'Storage compaction complete (backend={0}).', persistenceService.getBackend()));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceCompactError',
+				'Failed to compact storage: {0}', err instanceof Error ? err.message : String(err)));
+		}
+	}
+}
+
+/**
+ * Action to upload a hypergraph backup to the configured cloud endpoint.
+ */
+class ZoneCogPersistenceUploadCloudAction extends Action2 {
+
+	static ID = 'zonecog.persistenceUploadCloud';
+	constructor() {
+		super({
+			id: ZoneCogPersistenceUploadCloudAction.ID,
+			title: { value: localize('zonecog.persistenceUploadCloud', 'Upload Hypergraph Backup to Cloud'), original: 'Upload Hypergraph Backup to Cloud' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.cloudUpload,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const persistenceService = accessor.get(IHypergraphPersistenceService);
+		const notificationService = accessor.get(INotificationService);
+
+		try {
+			if (!persistenceService.getCloudStorageConfig()) {
+				notificationService.info(localize('zonecog.persistenceCloudNotConfigured',
+					'Cloud storage is not configured. Call configureCloudStorage() with an endpoint URL first.'));
+				return;
+			}
+			const result = await persistenceService.uploadBackupToCloud();
+			if (!result.success) {
+				notificationService.error(localize('zonecog.persistenceCloudUploadFailed',
+					'Cloud upload failed: {0}', result.error ?? 'unknown error'));
+				return;
+			}
+			notificationService.info(localize('zonecog.persistenceCloudUploaded',
+				'Uploaded backup to {0} ({1} bytes in {2} ms).',
+				result.remotePath, result.bytesTransferred, result.durationMs));
+		} catch (err) {
+			notificationService.error(localize('zonecog.persistenceCloudUploadError',
+				'Failed to upload backup: {0}', err instanceof Error ? err.message : String(err)));
 		}
 	}
 }
@@ -1099,6 +1473,15 @@ registerAction2(ZoneCogAARArenaStatusAction);
 registerAction2(ZoneCogPersistenceSaveAction);
 registerAction2(ZoneCogPersistenceLoadAction);
 registerAction2(ZoneCogPersistenceStatsAction);
+registerAction2(ZoneCogPersistenceArchiveAction);
+registerAction2(ZoneCogPersistenceRestoreArchivedAction);
+registerAction2(ZoneCogExportBackupAction);
+registerAction2(ZoneCogImportBackupAction);
+registerAction2(ZoneCogPersistenceSelectBackendAction);
+registerAction2(ZoneCogPersistenceDemoteWarmAction);
+registerAction2(ZoneCogPersistenceRestoreWarmAction);
+registerAction2(ZoneCogPersistenceCompactAction);
+registerAction2(ZoneCogPersistenceUploadCloudAction);
 
 // =============================================================================
 // Phase 5 actions - Schema Perception, Aphrodite Engine
@@ -2897,7 +3280,15 @@ class ZoneCogShowCollaborativeSessionLogAction extends Action2 {
 
 		const state = collaborativeService.getState();
 		const lines = log.slice(-20).map(entry => {
-			const who = entry.event.peerId === state.peerId ? 'you' : `peer ${entry.event.peerId.substring(0, 8)}`;
+			if (entry.kind === 'decision') {
+				const raisedBy = entry.event.displayName ?? 'the session';
+				const outcome = entry.event.outcome
+					? `decided "${entry.event.outcome.winningOption ?? 'no majority'}"`
+					: `open (${entry.event.options.join(' / ')})`;
+				return `  [${raisedBy}] decision "${entry.event.topic}": ${outcome}`;
+			}
+			const who = entry.event.displayName
+				?? (entry.event.peerId === state.peerId ? 'you' : `peer ${entry.event.peerId.substring(0, 8)}`);
 			if (entry.kind === 'phase') {
 				return `  [${who}] ${entry.event.phase.name} (query #${entry.event.querySeq}${entry.event.query ? `: "${entry.event.query}"` : ''})`;
 			}
@@ -2947,7 +3338,11 @@ class ZoneCogAnnotateCollaborativePhaseAction extends Action2 {
 			return;
 		}
 
-		collaborativeService.postAnnotation(lastPhase.event.peerId, lastPhase.event.querySeq, lastPhase.event.phase.name, text);
+		if (!collaborativeService.postAnnotation(lastPhase.event.peerId, lastPhase.event.querySeq, lastPhase.event.phase.name, text)) {
+			notificationService.warn(localize('zonecog.annotateRejected',
+				'Annotation was not shared: your role in this collaboration session does not allow annotating.'));
+			return;
+		}
 		notificationService.info(localize('zonecog.annotateDone',
 			'Annotation shared on "{0}".', lastPhase.event.phase.name));
 	}
@@ -2969,10 +3364,181 @@ registerAction2(ZoneCogSemanticSearchAction);
 registerAction2(ZoneCogToggleSensorimotorBindingAction);
 registerAction2(ZoneCogSensorimotorStatusAction);
 
+/**
+ * Action to start a multi-user cognitive workspace session that other
+ * machines can join with the generated session code (Phase D.4).
+ */
+class ZoneCogCreateCollaborationSessionAction extends Action2 {
+
+	static ID = 'zonecog.collaboration.createSession';
+	constructor() {
+		super({
+			id: ZoneCogCreateCollaborationSessionAction.ID,
+			title: { value: localize('zonecog.collaboration.createSession', 'Create Multi-User Cognitive Workspace'), original: 'Create Multi-User Cognitive Workspace' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.organization,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const collaborationService = accessor.get(ICollaborationBackendService);
+		const notificationService = accessor.get(INotificationService);
+		const quickInputService = accessor.get(IQuickInputService);
+		const clipboardService = accessor.get(IClipboardService);
+
+		const existing = collaborationService.getSession();
+		if (existing) {
+			notificationService.warn(localize('zonecog.collaboration.alreadyInSession',
+				'Already in cognitive workspace {0}. Leave it before creating another.', existing.id));
+			return;
+		}
+
+		const title = await quickInputService.input({
+			prompt: localize('zonecog.collaboration.titlePrompt', 'Name for the shared cognitive workspace'),
+			value: localize('zonecog.collaboration.titleDefault', 'Cognitive Workspace'),
+		});
+		if (title === undefined) {
+			return;
+		}
+
+		const session = await collaborationService.createSession(title);
+		if (!session) {
+			notificationService.error(localize('zonecog.collaboration.createFailed',
+				'Could not open a collaboration transport. Configure a relay URL for cross-machine sessions, or use a workbench that supports BroadcastChannel.'));
+			return;
+		}
+
+		await clipboardService.writeText(session.id);
+		const state = collaborationService.getState();
+		notificationService.info(localize('zonecog.collaboration.created',
+			'Cognitive workspace "{0}" is open over the {1} transport. Session code {2} has been copied to the clipboard - share it so others can join.',
+			session.title, state.transport, session.id));
+	}
+}
+
+/**
+ * Action to join an existing multi-user cognitive workspace by its session
+ * code (Phase D.4).
+ */
+class ZoneCogJoinCollaborationSessionAction extends Action2 {
+
+	static ID = 'zonecog.collaboration.joinSession';
+	constructor() {
+		super({
+			id: ZoneCogJoinCollaborationSessionAction.ID,
+			title: { value: localize('zonecog.collaboration.joinSession', 'Join Multi-User Cognitive Workspace'), original: 'Join Multi-User Cognitive Workspace' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.organization,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const collaborationService = accessor.get(ICollaborationBackendService);
+		const notificationService = accessor.get(INotificationService);
+		const quickInputService = accessor.get(IQuickInputService);
+
+		const code = await quickInputService.input({
+			prompt: localize('zonecog.collaboration.codePrompt', 'Session code of the cognitive workspace to join'),
+			placeHolder: 'ZC-XXXX-XXXX-XXXX',
+		});
+		if (!code) {
+			return;
+		}
+
+		const roles: Array<{ label: string; description: string; role: CollaborationRole }> = [
+			{ label: localize('zonecog.collaboration.roleEditor', 'Editor'), description: localize('zonecog.collaboration.roleEditorDetail', 'Edit shared documents, annotate reasoning, and vote'), role: 'editor' },
+			{ label: localize('zonecog.collaboration.roleCommenter', 'Commenter'), description: localize('zonecog.collaboration.roleCommenterDetail', 'Annotate reasoning and vote, without editing documents'), role: 'commenter' },
+			{ label: localize('zonecog.collaboration.roleObserver', 'Observer'), description: localize('zonecog.collaboration.roleObserverDetail', 'Watch the shared workspace without contributing'), role: 'observer' },
+		];
+		const chosen = await quickInputService.pick(roles, {
+			placeHolder: localize('zonecog.collaboration.rolePrompt', 'How would you like to take part?'),
+		});
+		if (!chosen) {
+			return;
+		}
+
+		const session = await collaborationService.joinSession(code, chosen.role);
+		if (!session) {
+			notificationService.error(localize('zonecog.collaboration.joinFailed',
+				'Could not join {0}. Check the session code and that the workspace is still open.', code));
+			return;
+		}
+
+		const state = collaborationService.getState();
+		notificationService.info(localize('zonecog.collaboration.joined',
+			'Joined cognitive workspace "{0}" as {1} with {2} participant(s) over the {3} transport.',
+			session.title, state.localRole, state.participantCount, state.transport));
+	}
+}
+
+/**
+ * Action to show who is taking part in the multi-user cognitive workspace and
+ * where their attention currently sits (Phase D.4).
+ */
+class ZoneCogShowCollaborationParticipantsAction extends Action2 {
+
+	static ID = 'zonecog.collaboration.showParticipants';
+	constructor() {
+		super({
+			id: ZoneCogShowCollaborationParticipantsAction.ID,
+			title: { value: localize('zonecog.collaboration.showParticipants', 'Show Cognitive Workspace Participants'), original: 'Show Cognitive Workspace Participants' },
+			category: ZONECOG_CATEGORY,
+			icon: Codicon.account,
+			f1: true,
+			menu: { id: MenuId.CommandPalette },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const collaborationService = accessor.get(ICollaborationBackendService);
+		const notificationService = accessor.get(INotificationService);
+
+		const state = collaborationService.getState();
+		if (!state.session) {
+			notificationService.info(localize('zonecog.collaboration.noSession',
+				'Not in a multi-user cognitive workspace. Create one or join with a session code first.'));
+			return;
+		}
+
+		const lines = collaborationService.getParticipants().map(participant => {
+			const markers: string[] = [participant.role];
+			if (participant.isHost) {
+				markers.push('host');
+			}
+			if (participant.userId === state.localUserId) {
+				markers.push('you');
+			}
+			if (!participant.online) {
+				markers.push('away');
+			}
+			const focus = participant.focus?.phaseName
+				? ` - attending to "${participant.focus.phaseName}"`
+				: participant.focus?.documentId
+					? ` - editing document ${participant.focus.documentId.substring(0, 8)} at ${participant.focus.head}`
+					: '';
+			return `  ${participant.displayName} (${markers.join(', ')})${focus}`;
+		}).join('\n');
+
+		notificationService.info(localize('zonecog.collaboration.participants',
+			'Cognitive workspace "{0}" ({1}) over {2} transport, {3} shared document(s), {4} pending operation(s):\n{5}',
+			state.session.title, state.session.id, state.transport,
+			collaborationService.getDocuments().length, state.pendingOperations, lines));
+	}
+}
+
 // Phase 4.4 collaborative reasoning session actions
 registerAction2(ZoneCogToggleCollaborativeReasoningAction);
 registerAction2(ZoneCogShowCollaborativeSessionLogAction);
 registerAction2(ZoneCogAnnotateCollaborativePhaseAction);
+
+// Phase D.4 multi-user cognitive workspace actions
+registerAction2(ZoneCogCreateCollaborationSessionAction);
+registerAction2(ZoneCogJoinCollaborationSessionAction);
+registerAction2(ZoneCogShowCollaborationParticipantsAction);
 
 /**
  * Action to configure the AtomSpace bridge base URL (Phase 3.2 real
